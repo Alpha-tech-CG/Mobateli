@@ -159,10 +159,10 @@ export function scoreDependency(dep: DepEntry): DependencyResult {
 
   const squat = nearestPopular(dep.name, dep.ecosystem);
   if (squat) {
-    trust -= 60;
-    risk = "critical";
+    trust -= 25;
+    risk = "medium";
     reasons.push(
-      `Nom très proche de "${squat.target}" (distance ${squat.distance}) — typosquatting probable.`,
+      `Nom proche de "${squat.target}" (distance ${squat.distance}) — signal à vérifier, insuffisant seul pour conclure à un typosquatting.`,
     );
   }
 

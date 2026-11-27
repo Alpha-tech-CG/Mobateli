@@ -26,7 +26,8 @@ export interface DecisionInput {
 
 /**
  * Risk Decision Engine (cahier §1, §4). Deterministic scoring → decision.
- * A secret or a critical finding/dependency always blocks.
+ * Scores prioritize review; blocking requires a critical, traceable finding
+ * rather than an accumulation of lower-confidence signals.
  */
 export function decide(input: DecisionInput): Pick<
   AnalysisResult,
@@ -38,9 +39,16 @@ export function decide(input: DecisionInput): Pick<
   for (const d of input.dependencies) score += DEP_RISK_WEIGHT[d.riskLevel];
   score = Math.min(100, score);
 
-  const hasSecret = input.secrets.length > 0;
+  const hasCriticalSecret = input.secrets.some((secret) => secret.severity === "critical");
   const hasCritical =
-    input.findings.some((f) => f.severity === "critical") ||
+    input.findings.some(
+      (f) =>
+        f.severity === "critical" &&
+        Boolean(f.ruleId) &&
+        Boolean(f.filePath) &&
+        Number.isInteger(f.line) &&
+        (f.line ?? 0) > 0,
+    ) ||
     input.dependencies.some((d) => d.riskLevel === "critical");
   const hasHigh =
     input.findings.some((f) => f.severity === "high") ||
@@ -52,7 +60,7 @@ export function decide(input: DecisionInput): Pick<
   let decision: Decision;
   let status: PullRequestStatus;
 
-  if (hasSecret || hasCritical || score >= 70) {
+  if (hasCriticalSecret || hasCritical) {
     decision = "block";
     status = "blocked";
   } else if (hasHigh || score >= 40) {

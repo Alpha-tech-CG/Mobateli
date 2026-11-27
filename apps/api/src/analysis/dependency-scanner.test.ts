@@ -17,7 +17,7 @@ test("requirements.txt: pinned, ranged, extras; comments and options skipped", (
     ["PyPI", "uvicorn", "0.30"],
     ["PyPI", "reqeusts", "*"],
   ]);
-  assert.equal(deps[2]!.riskLevel, "critical", "typosquat of requests");
+  assert.equal(deps[2]!.riskLevel, "medium", "name similarity alone is not proof of maliciousness");
 });
 
 test("pyproject.toml: PEP 621 and Poetry entries, metadata keys ignored", () => {
@@ -50,7 +50,7 @@ test("package.json in a PR diff: scripts, engines and URLs are not dependencies"
   );
   assert.deepEqual(deps.map((d) => [d.name, d.riskLevel]), [
     ["qs", "low"],
-    ["lodahs", "critical"],
+    ["lodahs", "medium"],
   ]);
 });
 

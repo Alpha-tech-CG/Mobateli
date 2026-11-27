@@ -27,36 +27,13 @@ const VERCEL = /(^|\/)vercel\.json$/;
 
 const RULES: ConfigRule[] = [
   {
-    id: "GHA_PR_TARGET_CHECKOUT",
-    severity: "critical",
-    title: "Workflow exécutant le code d'une PR externe avec des secrets",
-    description:
-      "Un workflow `pull_request_target` qui récupère le code de la PR (head) l'exécute avec les secrets et un jeton en écriture : n'importe quel contributeur peut les voler.",
-    remediation: "Utilisez `pull_request` pour le code non fiable, ou ne faites jamais de checkout du head dans `pull_request_target`.",
-    file: WORKFLOW,
-    test: (l) => /ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(sha|ref)\s*\}\}/.test(l),
-  },
-  {
     id: "GHA_WRITE_ALL",
     severity: "high",
     title: "Workflow avec toutes les permissions en écriture",
     description: "`permissions: write-all` donne au jeton du workflow un accès en écriture à tout le dépôt.",
     remediation: "Déclarez des permissions minimales, ex. `permissions: { contents: read }`, et élevez-les par job si besoin.",
     file: WORKFLOW,
-    test: (l) => /^\s*permissions:\s*write-all\s*$/.test(l),
-  },
-  {
-    id: "GHA_SCRIPT_INJECTION",
-    severity: "high",
-    title: "Injection de script dans un workflow",
-    description:
-      "Une donnée contrôlée par l'auteur d'une PR / issue (titre, corps, nom de branche…) est interpolée dans une commande shell : elle peut exécuter du code.",
-    remediation: "Passez la valeur par une variable d'environnement (`env: TITLE: ${{ … }}`) et utilisez `\"$TITLE\"` dans le script.",
-    file: WORKFLOW,
-    test: (l) =>
-      /\$\{\{\s*github\.(event\.(pull_request|issue|comment|review|head_commit|discussion)\.[\w.]*(title|body|ref|label|message|name|email)|head_ref)\b[^}]*\}\}/.test(l) &&
-      !/^\s*(env|[\w-]+):\s*\$\{\{/.test(l) &&
-      !/^\s*[A-Z_][A-Z0-9_]*:\s/.test(l),
+    test: (l) => /^\s*permissions:\s*write-all\s*(?:#.*)?$/.test(l),
   },
   {
     id: "GHA_SECRET_ECHO",
@@ -70,11 +47,14 @@ const RULES: ConfigRule[] = [
   {
     id: "GHA_UNPINNED_ACTION",
     severity: "medium",
-    title: "Action tierce non figée",
-    description: "Une action est référencée par une branche (`@main`, `@master`) : son code peut changer à tout moment sans relecture.",
+    title: "Action distante non figée",
+    description: "Une action distante est référencée par une branche (`@main`, `@master`) : son code peut changer à tout moment sans relecture, y compris si elle vient d'un éditeur officiel.",
     remediation: "Référencez une version (`@v4`) ou, mieux, un commit SHA complet.",
     file: WORKFLOW,
-    test: (l) => /^\s*-?\s*uses:\s*(?!actions\/|github\/|\.\/)[\w.-]+\/[\w./-]+@(main|master|dev|develop|latest)\s*$/.test(l),
+    test: (l) => {
+      const action = l.match(/^\s*-?\s*uses:\s*(?!\.\/)[\w.-]+\/[\w./-]+@([^\s#]+)\s*$/);
+      return action !== null && !PINNED_ACTION_REF.test(action[1] ?? "");
+    },
   },
   {
     id: "REMOTE_SCRIPT_PIPE",
@@ -143,6 +123,186 @@ const RULES: ConfigRule[] = [
 
 /** A committed `.env` (not an example/template) almost always holds real secrets. */
 const ENV_FILE = /(^|\/)\.env(\.(local|production|prod|development|dev|staging))?$/;
+const UNTRUSTED_GITHUB_CONTEXT =
+  /\$\{\{\s*(?:github\.(?:ref|head_ref|ref_name|event\.(?:(?:pull_request|issue|comment|review|head_commit|discussion)\.[\w.]*(?:title|body|ref|label|message|name|email)|inputs\.[\w.]+|client_payload\.[\w.]+|workflow_run\.head_branch|release\.(?:body|name)|commits\.\d+\.message))|inputs\.[\w.]+)\b[^}]*\}\}/;
+const PINNED_ACTION_REF = /^(?:v?\d+(?:\.\d+){0,2}|[a-f0-9]{40})$/i;
+
+function workflowLinesByFile(addedLines: AddedLine[]): Map<string, AddedLine[]> {
+  const workflows = new Map<string, AddedLine[]>();
+  for (const addedLine of addedLines) {
+    if (!WORKFLOW.test(addedLine.file)) continue;
+    const lines = workflows.get(addedLine.file) ?? [];
+    lines.push(addedLine);
+    workflows.set(addedLine.file, lines);
+  }
+  return workflows;
+}
+
+function workflowScriptInjectionLines(lines: AddedLine[]): AddedLine[] {
+  const ordered = [...lines].sort((a, b) => a.line - b.line);
+  const findings = new Set<AddedLine>();
+
+  for (let i = 0; i < ordered.length; i++) {
+    const header = ordered[i];
+    if (!header) continue;
+    const content = header.content.replace(/\s+#.*$/, "");
+    const inlineRun = content.match(/^\s*-?\s*run\s*:\s*(.*)$/);
+    if (!inlineRun) continue;
+
+    const value = inlineRun[1] ?? "";
+    if (UNTRUSTED_GITHUB_CONTEXT.test(value)) {
+      findings.add(header);
+      continue;
+    }
+
+    if (!/^[|>][+-]?\s*$/.test(value.trim())) continue;
+    const runIndent = content.length - content.trimStart().length;
+    for (let j = i + 1; j < ordered.length; j++) {
+      const scriptLine = ordered[j];
+      if (!scriptLine) continue;
+      const script = scriptLine.content.replace(/\s+#.*$/, "");
+      if (!script.trim()) continue;
+      const indent = script.length - script.trimStart().length;
+      if (indent <= runIndent) break;
+      if (UNTRUSTED_GITHUB_CONTEXT.test(script)) findings.add(scriptLine);
+    }
+  }
+  return [...findings];
+}
+
+function rootWorkflowWritePermissions(lines: AddedLine[]): AddedLine[] {
+  const permissions = new Set<AddedLine>();
+  const ordered = [...lines].sort((a, b) => a.line - b.line);
+  for (let i = 0; i < ordered.length; i++) {
+    const header = ordered[i];
+    if (!header) continue;
+    const headerContent = header.content.replace(/\s+#.*$/, "");
+    const permissionHeader = headerContent.match(/^permissions\s*:\s*(.*)$/);
+    if (!permissionHeader) continue;
+
+    const inline = permissionHeader[1] ?? "";
+    if (/\{\s*["']?[\w-]+["']?\s*:\s*write(?:\s*[,}])/.test(inline)) {
+      permissions.add(header);
+    }
+
+    const children: { line: AddedLine; indent: number }[] = [];
+    for (let j = i + 1; j < ordered.length; j++) {
+      const current = ordered[j];
+      if (!current) continue;
+      const content = current.content.replace(/\s+#.*$/, "");
+      if (!content.trim()) continue;
+      if (!/^\s/.test(content)) break;
+      const indent = content.length - content.trimStart().length;
+      children.push({ line: current, indent });
+    }
+    const childIndent = children.reduce<number | undefined>(
+      (minimum, child) => minimum === undefined ? child.indent : Math.min(minimum, child.indent),
+      undefined,
+    );
+    for (const child of children) {
+      if (
+        child.indent === childIndent &&
+        /^\s+["']?[\w-]+["']?\s*:\s*write\s*$/.test(child.line.content.replace(/\s+#.*$/, ""))
+      ) {
+        permissions.add(child.line);
+      }
+    }
+  }
+  return [...permissions];
+}
+
+function isPullRequestTarget(lines: string[]): boolean {
+  let eventSectionIndent: number | undefined;
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\s+#.*$/, "");
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    if (eventSectionIndent !== undefined && indent <= eventSectionIndent) {
+      eventSectionIndent = undefined;
+    }
+    if (eventSectionIndent !== undefined && /^\s*["']?pull_request_target["']?\s*:/.test(line)) {
+      return true;
+    }
+    const on = line.match(/^\s*["']?on["']?\s*:\s*(.*)$/);
+    if (on) {
+      eventSectionIndent = indent;
+      if (/\bpull_request_target\b/.test(on[1] ?? "")) return true;
+    }
+  }
+  return false;
+}
+
+function prHeadCheckoutIndex(lines: string[]): number {
+  for (let i = 0; i < lines.length; i++) {
+    const checkoutLine = lines[i];
+    if (!checkoutLine || !/^\s*-?\s*uses:\s*actions\/checkout(?:@|$)/.test(checkoutLine)) continue;
+    const stepIndent = checkoutLine.length - checkoutLine.trimStart().length;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (!line) continue;
+      const lineIndent = line.length - line.trimStart().length;
+      if (/^\s*-?\s*uses:/.test(line) && lineIndent <= stepIndent) break;
+      if (/^\s*ref:\s*["']?\$\{\{\s*github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)\s*\}\}["']?\s*$/.test(line)) {
+        return j;
+      }
+    }
+  }
+  return -1;
+}
+
+function executesCheckedOutCode(command: string): boolean {
+  const shell = command.trim().replace(/^(?:-\s*)+/, "");
+  return /(?:^|[;&|]\s*|\b)(?:npm|pnpm|yarn|bun)\s+(?:install|ci|test|run|exec|start|build)\b/i.test(shell) ||
+    /(?:^|[;&|]\s*|\b)(?:make|cargo\s+(?:build|test|run)|go\s+(?:run|test)|docker\s+build)\b/i.test(shell) ||
+    /(?:^|[;&|]\s*|\b)(?:node|python(?:3)?|ruby|perl)\s+(?:-[ec]\b|[\w./-]+\.(?:[cm]?js|tsx?|py|rb|pl)\b)/i.test(shell) ||
+    /(?:^|[;&|]\s*|\b)(?:bash|sh)\s+(?:[\w./-]+|-[ec]\b)/i.test(shell) ||
+    /(?:^|[;&|]\s*|\b)\.\/[\w./-]+/.test(shell);
+}
+
+function hasCodeExecutionAfterCheckoutInSameJob(lines: string[], checkoutIndex: number): boolean {
+  let jobsIndent: number | undefined;
+  for (let i = 0; i < checkoutIndex; i++) {
+    const line = lines[i];
+    if (!line || !/^\s*jobs\s*:\s*$/.test(line)) continue;
+    jobsIndent = line.length - line.trimStart().length;
+  }
+  if (jobsIndent === undefined) return false;
+
+  let jobIndent: number | undefined;
+  for (let i = 0; i <= checkoutIndex; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent > jobsIndent && /^\s*[\w.-]+\s*:\s*$/.test(line)) {
+      jobIndent = jobIndent === undefined ? indent : Math.min(jobIndent, indent);
+    }
+  }
+  if (jobIndent === undefined) return false;
+
+  const remaining = lines.slice(checkoutIndex + 1);
+  for (let i = 0; i < remaining.length; i++) {
+    const line = remaining[i];
+    if (!line) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent <= jobIndent && /^\s*[\w.-]+\s*:\s*$/.test(line)) return false;
+    if (indent <= jobIndent) continue;
+    const run = line.match(/^\s*-?\s*run\s*:\s*(.*)$/i);
+    if (!run) continue;
+    const value = (run[1] ?? "").trim();
+    if (executesCheckedOutCode(value)) return true;
+    if (!/^[|>][+-]?\s*$/.test(value)) continue;
+
+    const runIndent = indent;
+    for (let j = i + 1; j < remaining.length; j++) {
+      const scriptLine = remaining[j];
+      if (!scriptLine) continue;
+      const scriptIndent = scriptLine.length - scriptLine.trimStart().length;
+      if (scriptLine.trim() && scriptIndent <= runIndent) break;
+      if (executesCheckedOutCode(scriptLine)) return true;
+    }
+  }
+  return false;
+}
 
 export function analyzeConfig(addedLines: AddedLine[], files: string[]): FindingResult[] {
   const findings: FindingResult[] = [];
@@ -164,6 +324,63 @@ export function analyzeConfig(addedLines: AddedLine[], files: string[]): Finding
         remediation: rule.remediation,
       });
     }
+  }
+  for (const [file, added] of workflowLinesByFile(addedLines)) {
+    const lines = added.map(({ content }) => content.replace(/\s+#.*$/, ""));
+    for (const injection of workflowScriptInjectionLines(added)) {
+      findings.push({
+        type: "config",
+        severity: "high",
+        title: "Injection de script dans un workflow",
+        description:
+          "Une donnée contrôlée par l'auteur d'une PR ou d'une issue est interpolée directement dans une commande shell. Des caractères spéciaux peuvent modifier la commande et exécuter du code.",
+        filePath: file,
+        line: injection.line,
+        ruleId: "GHA_SCRIPT_INJECTION",
+        remediation:
+          "Passez la valeur dans une variable d'environnement de l'étape (`env: TITLE: ${{ … }}`), puis utilisez `\"$TITLE\"` dans le script sans interpolation GitHub directe.",
+      });
+    }
+    for (const permission of rootWorkflowWritePermissions(added)) {
+      const scope = permission.content.replace(/\s+#.*$/, "").trim().match(/^["']?([\w-]+)["']?\s*:/)?.[1];
+      if (!scope) continue;
+      findings.push({
+        type: "config",
+        severity: "medium",
+        title: "Permission d'écriture définie au niveau global du workflow",
+        description:
+          `Le jeton du workflow reçoit la permission \`${scope}: write\` au niveau global. Elle peut être disponible dans tous les jobs qui ne la restreignent pas, y compris ceux qui traitent du code non fiable.`,
+        filePath: file,
+        line: permission.line,
+        ruleId: "GHA_GLOBAL_WRITE_PERMISSION",
+        remediation:
+          "Gardez les permissions globales en lecture seule et accordez cette permission uniquement au job qui en a besoin.",
+      });
+    }
+    const checkoutIndex = prHeadCheckoutIndex(lines);
+    if (checkoutIndex < 0) continue;
+
+    const hasPrTarget = isPullRequestTarget(lines);
+    const executesCode = hasCodeExecutionAfterCheckoutInSameJob(lines, checkoutIndex);
+    const line = added[checkoutIndex];
+    if (!line) continue;
+    const dangerousExecution = hasPrTarget && executesCode;
+    findings.push({
+      type: "config",
+      severity: dangerousExecution ? "high" : "medium",
+      title: dangerousExecution
+        ? "Code non fiable exécuté dans un workflow pull_request_target"
+        : "Checkout du code d'une pull request",
+      description: dangerousExecution
+        ? "Le workflow déclenché par `pull_request_target` récupère le commit fourni par la PR puis exécute une commande. Ce code peut être contrôlé par un contributeur externe et s'exécuter dans un contexte disposant potentiellement des secrets ou d'un jeton du dépôt."
+        : "Le workflow récupère le commit ou la branche fournis par une pull request. Le risque dépend du déclencheur et des étapes qui exécutent ensuite ce code ; les seules lignes ajoutées ne prouvent pas que le contexte privilégié est exploitable.",
+      filePath: file,
+      line: line.line,
+      ruleId: dangerousExecution ? "GHA_PR_TARGET_UNTRUSTED_EXECUTION" : "GHA_PR_HEAD_CHECKOUT",
+      remediation: dangerousExecution
+        ? "Utilisez `pull_request` pour construire du code non fiable. Si `pull_request_target` est nécessaire, ne récupérez ni n'exécutez jamais le code de la PR dans ce workflow privilégié."
+        : "Vérifiez le déclencheur du workflow et les étapes suivantes. N'exécutez pas le code de la PR dans un contexte `pull_request_target` ; préférez `pull_request`.",
+    });
   }
   for (const file of files) {
     if (ENV_FILE.test(file)) {

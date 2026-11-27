@@ -68,14 +68,14 @@ test("shouldKeep filters by directory and type", () => {
 });
 
 test("analyzeFiles: whole files are analysed like added lines", () => {
-  const key = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+  const key = ["AKIA", "ABCD123456789012"].join("");
   const r = analyzeFiles([
     { path: "src/config.ts", content: `export const id = "${key}";\n` },
-    { path: "src/run.ts", content: "import { exec } from 'node:child_process';\nexec(`git clone ${url}`);\n" },
+    { path: "src/run.ts", content: "import { exec } from 'node:child_process';\nconst url = req.query.url;\nexec(`git clone ${url}`);\n" },
     { path: "package.json", content: '{\n  "dependencies": {\n    "react-router-domm": "^6.0.0"\n  }\n}\n' },
   ]);
   assert.deepEqual(r.secrets.map((s) => s.location), ["src/config.ts:1"]);
-  assert.ok(r.findings.some((f) => f.ruleId === "CHILD_PROCESS_INJECTION" && f.line === 2));
-  assert.equal(r.dependencies[0]?.riskLevel, "critical");
+  assert.ok(r.findings.some((f) => f.ruleId === "CHILD_PROCESS_INJECTION" && f.line === 3));
+  assert.equal(r.dependencies[0]?.riskLevel, "medium");
   assert.equal(r.status, "blocked");
 });

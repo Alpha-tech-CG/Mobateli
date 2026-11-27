@@ -37,7 +37,9 @@ const RULES: Rule[] = [
     description:
       "eval() ou new Function() exécute du code arbitraire ; combiné à une entrée externe, c'est une exécution de code à distance.",
     remediation: "Supprimez eval. Utilisez JSON.parse pour des données, ou une logique explicite.",
-    test: (_l, code) => /\beval\s*\(/.test(code) || /\bnew\s+Function\s*\(/.test(code),
+    test: (line, code) =>
+      (/\beval\s*\(/.test(code) && !/\beval\s*\(\s*(['"])(?:\\.|(?!\1)[^\\])*\1\s*\)/.test(line)) ||
+      /\bnew\s+Function\s*\(/.test(code),
   },
   {
     id: "CHILD_PROCESS_INJECTION",

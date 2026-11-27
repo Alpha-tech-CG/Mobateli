@@ -46,15 +46,16 @@ test("known critical vulnerability raises risk to critical", async () => {
   assert.match(out[0]!.reason!, /GHSA-p6mc-m468-83gw/);
 });
 
-test("non-existent package (hallucinated name) is critical", async () => {
+test("non-existent package is a warning, not proof of maliciousness", async () => {
   const out = await enrichDependencies(
     [dep("react-super-auth-helperz")],
     fakeFetch({ querybatch: () => json({ results: [{}] }) }),
     now,
   );
-  assert.equal(out[0]!.riskLevel, "critical");
-  assert.equal(out[0]!.trustScore, 0);
-  assert.match(out[0]!.reason!, /n'existe pas/);
+  assert.equal(out[0]!.riskLevel, "high");
+  assert.equal(out[0]!.trustScore, 40);
+  assert.match(out[0]!.reason!, /introuvable/);
+  assert.match(out[0]!.reason!, /ne prouve pas/);
 });
 
 test("brand-new, unpopular package with install script ⇒ medium + low trust", async () => {
@@ -86,7 +87,7 @@ test("network failure leaves the deterministic result unchanged", async () => {
   assert.deepEqual(await enrichDependencies(input, boom, now), input);
 });
 
-test("PyPI: non-existent package is critical; Go: missing module too", async () => {
+test("PyPI and Go packages absent from registries are warnings", async () => {
   const out = await enrichDependencies(
     [
       { ecosystem: "PyPI", name: "fastapi-securitee-helper", version: "*", trustScore: 80, riskLevel: "low" },
@@ -95,9 +96,9 @@ test("PyPI: non-existent package is critical; Go: missing module too", async () 
     fakeFetch({ querybatch: () => json({ results: [{}, {}] }) }),
     now,
   );
-  assert.equal(out[0]!.riskLevel, "critical");
+  assert.equal(out[0]!.riskLevel, "high");
   assert.match(out[0]!.reason!, /PyPI/);
-  assert.equal(out[1]!.riskLevel, "critical");
+  assert.equal(out[1]!.riskLevel, "high");
 });
 
 test("local workspace packages are not looked up on a registry", async () => {

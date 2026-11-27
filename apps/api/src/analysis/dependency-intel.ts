@@ -189,11 +189,11 @@ export async function enrichDependencies(
       if (registry.missing) {
         return {
           ...dep,
-          trustScore: 0,
-          riskLevel: "critical" as const,
+          trustScore: Math.min(dep.trustScore, 40),
+          riskLevel: raise(risk, "high"),
           reason: [
             ...reasons,
-            `Ce paquet n'existe pas sur ${REGISTRY_NAME[dep.ecosystem] ?? dep.ecosystem} : nom probablement inventé par l'IA (un attaquant peut le publier).`,
+            `Ce paquet est introuvable sur ${REGISTRY_NAME[dep.ecosystem] ?? dep.ecosystem} : vérifiez son nom et sa disponibilité avant fusion. Cette absence ne prouve pas à elle seule une intention malveillante.`,
           ].join(" "),
         };
       }
