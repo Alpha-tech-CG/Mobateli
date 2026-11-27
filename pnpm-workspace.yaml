@@ -32,3 +32,5 @@ overrides:
   deepmerge-ts: ^8.0.2
   # GHSA-qx2v-qp2m-jg93 & co. (XSS in stringify) — next pins postcss 8.4.31.
   postcss: ^8.5.32
+  # CVE-2026-121707 (ReDoS in Schema.TemplateLiteral) — via prisma → c12.
+  effect: ^3.22.1

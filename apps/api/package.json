@@ -35,7 +35,7 @@
     "fastify": "^5.12.8",
     "fastify-plugin": "^5.0.1",
     "ioredis": "^5.4.1",
-    "node-forge": "^1.4.2",
+    "node-forge": "^1.4.3",
     "otplib": "^12.0.1",
     "pdfkit": "^0.15.1",
     "pino": "^9.6.0",
