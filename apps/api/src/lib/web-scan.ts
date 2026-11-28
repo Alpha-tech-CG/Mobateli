@@ -1,0 +1,348 @@
+import { connect, type PeerCertificate, type SecureVersion } from "node:tls";
+import { prisma, type Prisma } from "@codegate/db";
+import { evaluateWeb, SENSITIVE_PATHS, webScore, type ExposedPath, type HttpObservation, type TlsObservation, type WebFinding, type WebObservations } from "../analysis/web.js";
+import { analyzeOpenApi, OpenApiError, parseOpenApi } from "../analysis/openapi.js";
+import type { VulnInput } from "../analysis/vuln-sources.js";
+import { assertPublicOrigin, TargetRejected } from "./bruteforce-runner.js";
+import { recordAudit } from "./audit.js";
+import { upsertAsset } from "./assets.js";
+import { syncSafely, syncVulnerabilities } from "./vuln-hub.js";
+
+/**
+ * Web Shield collector (extension plateforme §4.3, §9.2). Passive, safe mode
+ * only: a few GET requests and TLS handshakes against a verified HTTPS
+ * origin that resolves to public addresses, no payload, no form submitted, no
+ * redirect followed off the origin, a request budget, a pace between
+ * requests, an identifiable User-Agent, and a stop that takes effect before
+ * the next request.
+ */
+
+export const WEB_USER_AGENT = "CodeGate-WebShield/1.0 (passive security check; authorized by the site owner)";
+const TIMEOUT_MS = 8_000;
+const PACE_MS = 200;
+const MAX_BODY = 4096;
+/** A foreign origin that cannot exist (RFC 6761 .invalid). */
+export const CORS_PROBE_ORIGIN = "https://cors-probe.codegate.invalid";
+
+export class ScanStopped extends Error {}
+export class OutsideWindow extends Error {}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** UTC hour window check (start inclusive, end exclusive, may wrap midnight). */
+export function inWindow(start: number | null, end: number | null, now = new Date()): boolean {
+  if (start == null || end == null || start === end) return true;
+  const h = now.getUTCHours();
+  return start < end ? h >= start && h < end : h >= start || h < end;
+}
+
+interface Budget {
+  spent: number;
+  max: number;
+  next(): Promise<void>;
+}
+
+function budgetFor(scanId: string, max: number): Budget {
+  return {
+    spent: 0,
+    max,
+    async next() {
+      if (this.spent >= this.max) throw new ScanStopped("budget");
+      // The stop button is honoured before every 3rd request at worst.
+      if (this.spent % 3 === 0) {
+        const s = await prisma.webScan.findUnique({ where: { id: scanId }, select: { stopRequestedAt: true } });
+        if (s?.stopRequestedAt) throw new ScanStopped("stopped");
+      }
+      if (this.spent) await sleep(PACE_MS);
+      this.spent++;
+    },
+  };
+}
+
+async function readSome(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < MAX_BODY) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      chunks.push(value);
+      size += value.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks).subarray(0, MAX_BODY).toString("utf8");
+}
+
+async function get(url: URL, budget: Budget, headers: Record<string, string> = {}): Promise<Response | null> {
+  await budget.next();
+  try {
+    return await fetch(url, {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: { "user-agent": WEB_USER_AGENT, accept: "*/*", ...headers },
+    });
+  } catch {
+    return null;
+  }
+}
+
+function headersOf(res: Response): Record<string, string> {
+  const out: Record<string, string> = {};
+  res.headers.forEach((v, k) => {
+    if (k !== "set-cookie") out[k.toLowerCase()] = v.slice(0, 1000);
+  });
+  return out;
+}
+
+/** Main page, following at most 3 redirects that stay on the same origin. */
+async function fetchMain(origin: URL, budget: Budget): Promise<HttpObservation | null> {
+  let url = new URL("/", origin);
+  for (let hop = 0; hop < 4; hop++) {
+    const res = await get(url, budget);
+    if (!res) return null;
+    const location = res.headers.get("location");
+    if (res.status >= 300 && res.status < 400 && location) {
+      const next = new URL(location, url);
+      await res.body?.cancel().catch(() => undefined);
+      if (next.origin !== origin.origin) break;
+      url = next;
+      continue;
+    }
+    const obs = { status: res.status, headers: headersOf(res), setCookies: res.headers.getSetCookie().slice(0, 30), finalUrl: url.toString() };
+    await res.body?.cancel().catch(() => undefined);
+    return obs;
+  }
+  return null;
+}
+
+function tlsHandshake(host: string, port: number, opts: { maxVersion?: SecureVersion; minVersion?: SecureVersion } = {}): Promise<{
+  protocol: string | null;
+  authorized: boolean;
+  error: string | null;
+  cert: PeerCertificate | null;
+} | null> {
+  return new Promise((resolve) => {
+    const socket = connect({
+      host,
+      port,
+      servername: host,
+      rejectUnauthorized: false,
+      ...(opts.maxVersion ? { maxVersion: opts.maxVersion } : {}),
+      ...(opts.minVersion ? { minVersion: opts.minVersion } : {}),
+      // Allow Node to offer legacy protocols for the probe itself.
+      ...(opts.maxVersion && opts.maxVersion !== "TLSv1.2" && opts.maxVersion !== "TLSv1.3" ? { ciphers: "DEFAULT@SECLEVEL=0" } : {}),
+      timeout: TIMEOUT_MS,
+    });
+    const done = (v: Awaited<ReturnType<typeof tlsHandshake>>) => {
+      socket.destroy();
+      resolve(v);
+    };
+    socket.once("secureConnect", () =>
+      done({
+        protocol: socket.getProtocol(),
+        authorized: socket.authorized,
+        error: socket.authorizationError ? String(socket.authorizationError) : null,
+        cert: socket.getPeerCertificate(false) ?? null,
+      }),
+    );
+    socket.once("error", () => done(null));
+    socket.once("timeout", () => done(null));
+  });
+}
+
+async function probeTls(origin: URL, budget: Budget): Promise<TlsObservation | null> {
+  const port = Number(origin.port || 443);
+  await budget.next();
+  const main = await tlsHandshake(origin.hostname, port);
+  if (!main) return null;
+  await budget.next();
+  const tls10 = (await tlsHandshake(origin.hostname, port, { minVersion: "TLSv1", maxVersion: "TLSv1" }))?.protocol === "TLSv1";
+  await budget.next();
+  const tls11 = (await tlsHandshake(origin.hostname, port, { minVersion: "TLSv1.1", maxVersion: "TLSv1.1" }))?.protocol === "TLSv1.1";
+  const cert = main.cert && Object.keys(main.cert).length ? main.cert : null;
+  const validTo = cert?.valid_to ? new Date(cert.valid_to).getTime() : NaN;
+  const issuer = cert?.issuer ? (cert.issuer.O ?? cert.issuer.CN ?? null) : null;
+  return {
+    protocol: main.protocol,
+    legacyAccepted: { tls10, tls11 },
+    authorized: main.authorized,
+    authorizationError: main.error,
+    certDaysLeft: Number.isFinite(validTo) ? Math.floor((validTo - Date.now()) / 86_400_000) : null,
+    selfSigned: cert ? JSON.stringify(cert.issuer) === JSON.stringify(cert.subject) : null,
+    issuer: typeof issuer === "string" ? issuer : null,
+  };
+}
+
+/** Collect all observations of one passive scan. */
+export async function collectWeb(originText: string, budget: Budget): Promise<{ obs: WebObservations }> {
+  const origin = await assertPublicOrigin(originText);
+
+  const main = await fetchMain(origin, budget);
+
+  let cors: WebObservations["cors"] = null;
+  const corsRes = await get(new URL("/", origin), budget, { origin: CORS_PROBE_ORIGIN });
+  if (corsRes) {
+    cors = {
+      probeOrigin: CORS_PROBE_ORIGIN,
+      allowOrigin: corsRes.headers.get("access-control-allow-origin"),
+      allowCredentials: (corsRes.headers.get("access-control-allow-credentials") ?? "").toLowerCase() === "true",
+    };
+    await corsRes.body?.cancel().catch(() => undefined);
+  }
+
+  let plainHttp: WebObservations["plainHttp"] = null;
+  if (!origin.port) {
+    const httpRes = await get(new URL(`http://${origin.hostname}/`), budget);
+    if (httpRes) {
+      const loc = httpRes.headers.get("location");
+      plainHttp = {
+        reachable: true,
+        status: httpRes.status,
+        redirectsToHttps: httpRes.status >= 300 && httpRes.status < 400 && !!loc && new URL(loc, `http://${origin.hostname}/`).protocol === "https:",
+      };
+      await httpRes.body?.cancel().catch(() => undefined);
+    } else {
+      plainHttp = { reachable: false, redirectsToHttps: null, status: null };
+    }
+  }
+
+  const tls = await probeTls(origin, budget);
+
+  const paths: ExposedPath[] = [];
+  for (const spec of SENSITIVE_PATHS) {
+    const res = await get(new URL(spec.path, origin), budget);
+    if (!res) continue;
+    let matched = false;
+    if (res.status === 200) {
+      const ct = res.headers.get("content-type") ?? "";
+      const body = await readSome(res);
+      // A catch-all HTML page (SPA, soft 404) is not the file.
+      matched = spec.signature.test(body) && !(/text\/html/i.test(ct) && /<html|<!doctype/i.test(body) && spec.path !== "/server-status" && spec.path !== "/phpinfo.php");
+    } else {
+      await res.body?.cancel().catch(() => undefined);
+    }
+    paths.push({ path: spec.path, status: res.status, matched, signature: matched ? "contenu caractéristique reconnu" : null });
+  }
+
+  return { obs: { origin: origin.origin, main, plainHttp, cors, tls, paths } };
+}
+
+async function fetchOpenApi(origin: string, path: string, budget: Budget): Promise<string | null> {
+  const url = new URL(path, origin);
+  if (url.origin !== new URL(origin).origin) return null;
+  const res = await get(url, budget, { accept: "application/json" });
+  if (!res || res.status !== 200) return null;
+  const text = await res.text().catch(() => "");
+  return text.slice(0, 2_000_000);
+}
+
+export function webVulnItems(findings: WebFinding[], targetId: string, scanId: string): VulnInput[] {
+  return findings
+    .filter((f) => f.severity !== "info")
+    .map((f) => ({
+      ruleId: f.checkId,
+      title: f.title,
+      severity: f.severity,
+      category: f.category === "api" ? "api" : "web",
+      location: f.subject ?? f.title,
+      cwe: f.cwe ?? null,
+      owaspRef: f.owasp ?? null,
+      evidence: f.evidence ?? f.detail,
+      remediation: f.recommendation,
+      exposure: "public" as const,
+      sourceRef: { scanTargetId: targetId, webScanId: scanId, checkId: f.checkId },
+    }));
+}
+
+export function targetAssetSeed(t: { id: string; organizationId: string; name: string; origin: string; environment: string; verifiedAt: Date | null }) {
+  return {
+    organizationId: t.organizationId,
+    type: "url" as const,
+    name: t.name,
+    externalKey: `scan-target:${t.id}`,
+    link: { scanTargetId: t.id },
+    environment: t.environment,
+    internetFacing: true,
+    attributes: { origin: t.origin, verified: !!t.verifiedAt },
+  };
+}
+
+/** Run one queued scan to completion (or stop / failure). Never throws. */
+export async function runWebScan(scanId: string): Promise<void> {
+  const scan = await prisma.webScan.findUnique({ where: { id: scanId }, include: { target: true } });
+  if (!scan || scan.status !== "queued") return;
+  const target = scan.target;
+  await prisma.webScan.update({ where: { id: scanId }, data: { status: "running", startedAt: new Date() } });
+  const budget = budgetFor(scanId, target.maxRequests);
+
+  let status = "done";
+  let error: string | null = null;
+  let findings: WebFinding[] = [];
+  let observations: unknown = null;
+  let score: number | null = null;
+  try {
+    if (!target.verifiedAt) throw new TargetRejected("target_not_verified");
+    const { obs } = await collectWeb(target.origin, budget);
+    const result = evaluateWeb(obs);
+    findings = result.findings;
+    observations = obs;
+    if (target.openapiPath) {
+      const text = await fetchOpenApi(target.origin, target.openapiPath, budget);
+      if (text) {
+        try {
+          findings = [...findings, ...analyzeOpenApi(parseOpenApi(text)).findings];
+        } catch (e) {
+          if (!(e instanceof OpenApiError)) throw e;
+          error = `openapi_${e.message}`;
+        }
+      }
+    }
+    score = webScore(findings);
+  } catch (e) {
+    if (e instanceof ScanStopped) {
+      status = e.message === "budget" ? "done" : "stopped";
+      error = e.message === "budget" ? "request_budget_reached" : null;
+    } else if (e instanceof TargetRejected) {
+      status = "failed";
+      error = e.message;
+    } else {
+      status = "failed";
+      error = "scan_error";
+    }
+  }
+
+  await prisma.webScan.update({
+    where: { id: scanId },
+    data: {
+      status,
+      error,
+      requests: budget.spent,
+      score: status === "done" ? (score ?? webScore(findings)) : null,
+      findings: findings as unknown as Prisma.InputJsonValue,
+      ...(observations ? { observations: observations as Prisma.InputJsonValue } : {}),
+      finishedAt: new Date(),
+    },
+  });
+  await recordAudit({
+    organizationId: target.organizationId,
+    actorType: scan.requestedById ? "user" : "system",
+    actorId: scan.requestedById,
+    action: `web_scan.${status}`,
+    resourceType: "scan_target",
+    resourceId: target.id,
+    metadata: { scanId, requests: budget.spent, findings: findings.length, error },
+  });
+
+  // Only a complete scan replaces the hub's view of this target.
+  if (status === "done") {
+    await syncSafely(undefined, async () => {
+      const asset = await upsertAsset(targetAssetSeed(target));
+      await syncVulnerabilities({ assetId: asset.id, source: "web", scopeKey: target.id, items: webVulnItems(findings, target.id, scanId) });
+    });
+  }
+}

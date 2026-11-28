@@ -22,7 +22,8 @@ import { applyRepositoryVerdict } from "../lib/verdicts.js";
 /** Vulnerability Hub (extension plateforme §4.6). */
 
 const TRIAGE: ReadonlySet<Role> = new Set(["owner", "admin", "security_manager"]);
-const WORK: Role[] = ["owner", "admin", "security_manager", "developer"];
+// DevOps fix infrastructure and configuration; verdicts stay with the triage roles.
+const WORK: Role[] = ["owner", "admin", "security_manager", "devops", "developer"];
 const ACTIVE = ["open", "in_progress"] as const;
 const DAY = 86_400_000;
 

@@ -15,7 +15,7 @@ import { csvRecords } from "../lib/csv.js";
 
 /** Asset Inventory (extension plateforme §4.1). */
 
-const MANAGE = ["owner", "admin", "security_manager"] as const;
+const MANAGE = ["owner", "admin", "security_manager", "devops"] as const;
 const CURATED = ["name", "environment", "criticality", "sensitiveData", "internetFacing", "ownerUserId", "team", "tags", "status"] as const;
 const MAX_IMPORT = 1000;
 

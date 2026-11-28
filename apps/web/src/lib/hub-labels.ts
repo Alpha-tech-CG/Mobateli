@@ -26,6 +26,7 @@ export const VULN_SOURCE_LABEL: Record<VulnSource, string> = {
   repo_scan: "Analyse de dépôt",
   infra: "Serveur",
   backup: "Sauvegarde",
+  web: "Application web",
 };
 
 export const CRITICALITY_LABEL: Record<number, string> = {

@@ -8,6 +8,7 @@ export const ROLES = [
   "owner",
   "admin",
   "security_manager",
+  "devops",
   "developer",
   "auditor",
   "viewer",
@@ -117,7 +118,7 @@ export type AssetStatus = (typeof ASSET_STATUSES)[number];
 export const VULN_STATUSES = ["open", "in_progress", "fixed", "accepted", "false_positive"] as const;
 export type VulnStatus = (typeof VULN_STATUSES)[number];
 
-export const VULN_SOURCES = ["pr", "repo_scan", "infra", "backup"] as const;
+export const VULN_SOURCES = ["pr", "repo_scan", "infra", "backup", "web"] as const;
 export type VulnSourceName = (typeof VULN_SOURCES)[number];
 
 export const API_KEY_SCOPES = ["read", "write"] as const;

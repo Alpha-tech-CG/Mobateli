@@ -10,6 +10,7 @@ const ROLES: { value: Role; label: string }[] = [
   { value: "owner", label: "Owner" },
   { value: "admin", label: "Admin" },
   { value: "security_manager", label: "Security Manager" },
+  { value: "devops", label: "DevOps / Infrastructure" },
   { value: "developer", label: "Developer" },
   { value: "auditor", label: "Auditor" },
   { value: "viewer", label: "Viewer" },

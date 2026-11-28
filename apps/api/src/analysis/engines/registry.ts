@@ -4,6 +4,7 @@ import { scanDependencies } from "../dependency-scanner.js";
 import { refutedByContext, runSastRules, textByFile, withRuleReferences } from "../sast.js";
 import { AST_RULE_IDS } from "../engine/index.js";
 import { analyzeConfig } from "../config-rules.js";
+import { analyzeIac } from "../iac.js";
 import { detectPromptInjection } from "../prompt-injection.js";
 import { enrichDependencies } from "../dependency-intel.js";
 import { runSca, mergeScaIntoDependencies } from "../sca.js";
@@ -119,7 +120,9 @@ const config: AnalysisEngine = {
     // File-level notices (.env committed, .codegateignore edited) look at
     // every file: ignoring a path must not hide that it was changed.
     const found = analyzeConfig(ctx.parsed.addedLines, ctx.unfiltered.files);
-    return (t) => ({ ...t, findings: [...t.findings, ...found] });
+    // Infrastructure as Code (Terraform, Kubernetes / Helm, CloudFormation).
+    const iac = analyzeIac(ctx.parsed.addedLines);
+    return (t) => ({ ...t, findings: [...t.findings, ...found, ...iac] });
   },
 };
 

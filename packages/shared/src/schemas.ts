@@ -757,3 +757,63 @@ export const resolveContestSchema = z.object({
   decision: z.enum(["upheld", "overturned"]),
   resolution: z.string().trim().min(5).max(1000),
 });
+
+// ─── Web Shield, OpenAPI, OIDC (extension plateforme §4.3, §8.2 — phase B) ──
+
+const hour = z.number().int().min(0).max(23);
+
+export const createScanTargetSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    /** https origin only: scheme + host [+ port], no path. */
+    origin: z
+      .string()
+      .trim()
+      .url()
+      .max(300)
+      .refine((u) => u.startsWith("https://"), "HTTPS uniquement")
+      // Keep scheme + host [+ port], lower-cased; drop any path, query or fragment.
+      .transform((u) => (/^https:\/\/[^/?#]+/i.exec(u)?.[0] ?? u).toLowerCase()),
+    environment: z.enum(["production", "staging", "development"]).default("production"),
+    openapiPath: z.string().trim().regex(/^\/[^\s?#]{0,300}$/).nullable().default(null),
+    windowStartHour: hour.nullable().default(null),
+    windowEndHour: hour.nullable().default(null),
+    maxRequests: z.number().int().min(15).max(100).default(40),
+  })
+  .refine((v) => (v.windowStartHour == null) === (v.windowEndHour == null), {
+    message: "Fenêtre de scan : début et fin ensemble",
+    path: ["windowEndHour"],
+  });
+export type CreateScanTargetInput = z.infer<typeof createScanTargetSchema>;
+
+export const updateScanTargetSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    environment: z.enum(["production", "staging", "development"]),
+    openapiPath: z.string().trim().regex(/^\/[^\s?#]{0,300}$/).nullable(),
+    windowStartHour: hour.nullable(),
+    windowEndHour: hour.nullable(),
+    maxRequests: z.number().int().min(15).max(100),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: "empty_update" });
+
+export const analyzeOpenApiSchema = z.object({
+  /** The OpenAPI / Swagger document, as JSON text (2 MB max). */
+  document: z.string().min(2).max(2_000_000),
+});
+
+export const oidcConnectionSchema = z.object({
+  issuer: z
+    .string()
+    .trim()
+    .url()
+    .max(300)
+    .refine((u) => u.startsWith("https://"), "HTTPS uniquement")
+    .transform((u) => u.replace(/\/+$/, "")),
+  clientId: z.string().trim().min(1).max(300),
+  clientSecret: z.string().min(1).max(500),
+  allowedDomains: z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)).max(20).default([]),
+  jitProvisioning: z.boolean().default(false),
+});
+export type OidcConnectionInput = z.infer<typeof oidcConnectionSchema>;

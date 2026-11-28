@@ -30,7 +30,7 @@ export default function AssetsPage() {
 
 function Inventory() {
   const session = getSession();
-  const canManage = ["owner", "admin", "security_manager"].includes(session?.role ?? "");
+  const canManage = ["owner", "admin", "security_manager", "devops"].includes(session?.role ?? "");
   const [assets, setAssets] = useState<Asset[]>([]);
   const [type, setType] = useState<string>("");
   const [showInactive, setShowInactive] = useState(false);

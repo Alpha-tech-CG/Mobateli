@@ -54,7 +54,7 @@ function AssetView() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const session = getSession();
-  const canManage = ["owner", "admin", "security_manager"].includes(session?.role ?? "");
+  const canManage = ["owner", "admin", "security_manager", "devops"].includes(session?.role ?? "");
   const [asset, setAsset] = useState<AssetDetail | null>(null);
   const [vulns, setVulns] = useState<VulnRow[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);

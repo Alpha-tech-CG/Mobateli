@@ -19,6 +19,7 @@ type AssetLink =
   | { serverId: string }
   | { bruteforceTargetId: string }
   | { backupJobId: string }
+  | { scanTargetId: string }
   | Record<string, never>;
 
 interface AssetSeed {
