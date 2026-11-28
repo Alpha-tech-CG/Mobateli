@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type { Severity } from "@codegate/shared";
-import { findingFingerprint } from "./analyzer.js";
 import type { DependencyResult, FindingResult, SecretResult } from "./types.js";
 import type { InfraFinding } from "./infra.js";
 import type { BackupCheck } from "./backup.js";
@@ -84,16 +83,28 @@ function slug(text: string): string {
 
 export interface CodeAnalysis {
   findings: FindingResult[];
+  /** Dismissed by a team verdict (false positive or accepted risk). */
   suppressed?: FindingResult[];
+  /** Covered by an approved exception. */
+  excepted?: FindingResult[];
   secrets: SecretResult[];
   dependencies: DependencyResult[];
 }
 
+/** Team verdict per alert fingerprint (FindingFeedback.verdict). */
+export type VerdictOf = (fingerprint: string | undefined) => string | undefined;
+
+const CVE_ID = /^CVE-\d{4}-\d{4,}$/;
+
 /** PR diff or repository snapshot → hub items. */
-export function fromCodeAnalysis(analysis: CodeAnalysis, ref: Record<string, unknown>): VulnInput[] {
+export function fromCodeAnalysis(
+  analysis: CodeAnalysis,
+  ref: Record<string, unknown>,
+  verdictOf: VerdictOf = () => undefined,
+): VulnInput[] {
   const items: VulnInput[] = [];
 
-  const finding = (f: FindingResult, suppressed: boolean): VulnInput => {
+  const finding = (f: FindingResult, initialStatus?: "false_positive" | "accepted"): VulnInput => {
     const refs = (f.ruleId ? CODE_REFS[f.ruleId] : undefined) ?? TYPE_REFS[f.type];
     return {
       ruleId: f.ruleId ?? slug(f.title),
@@ -102,16 +113,20 @@ export function fromCodeAnalysis(analysis: CodeAnalysis, ref: Record<string, unk
       category: f.type,
       // The file, not the line: a finding that moves with the code stays the same one.
       location: f.filePath ?? null,
-      cwe: refs?.cwe ?? null,
-      owaspRef: refs?.owasp ?? null,
+      cwe: f.cwe ?? refs?.cwe ?? null,
+      owaspRef: f.owasp ?? refs?.owasp ?? null,
       evidence: f.line != null ? `ligne ${f.line}` : null,
       remediation: f.remediation ?? null,
-      sourceRef: { ...ref, findingFingerprint: findingFingerprint(f), filePath: f.filePath ?? null, line: f.line ?? null },
-      ...(suppressed ? { initialStatus: "false_positive" as const } : {}),
+      sourceRef: { ...ref, findingFingerprint: f.fingerprint ?? null, filePath: f.filePath ?? null, line: f.line ?? null },
+      ...(initialStatus ? { initialStatus } : {}),
     };
   };
-  for (const f of analysis.findings) items.push(finding(f, false));
-  for (const f of analysis.suppressed ?? []) items.push(finding(f, true));
+  for (const f of analysis.findings) items.push(finding(f));
+  for (const f of analysis.suppressed ?? []) {
+    items.push(finding(f, verdictOf(f.fingerprint) === "accepted_risk" ? "accepted" : "false_positive"));
+  }
+  // An approved exception is a controlled, accepted risk.
+  for (const f of analysis.excepted ?? []) items.push(finding(f, "accepted"));
 
   for (const s of analysis.secrets) {
     items.push({
@@ -130,7 +145,13 @@ export function fromCodeAnalysis(analysis: CodeAnalysis, ref: Record<string, unk
 
   for (const d of analysis.dependencies) {
     if (d.riskLevel === "low") continue;
-    const vulnerable = (d.advisories?.length ?? 0) > 0;
+    // Advisories come from the OSV pass (advisories / cveIds) or the SCA
+    // full-tree pass (vulnerabilities): merge both.
+    const known = d.vulnerabilities ?? [];
+    const advisories = [...new Set([...(d.advisories ?? []), ...known.map((v) => v.id)])];
+    const cveIds = [...new Set([...(d.cveIds ?? []), ...known.map((v) => v.id).filter((id) => CVE_ID.test(id))])];
+    const fixAvailable = d.fixAvailable ?? (known.length ? known.every((v) => !!v.fixedVersion) : undefined);
+    const vulnerable = advisories.length > 0;
     items.push({
       ruleId: vulnerable ? "DEPENDENCY_VULNERABLE" : "DEPENDENCY_UNTRUSTED",
       title: vulnerable
@@ -140,18 +161,18 @@ export function fromCodeAnalysis(analysis: CodeAnalysis, ref: Record<string, unk
       category: "dependency",
       // Package, not version: an upgrade that is still vulnerable stays the same problem.
       location: `${d.ecosystem}:${d.name}`,
-      cveIds: d.cveIds ?? [],
+      cveIds,
       cwe: vulnerable ? "CWE-1395" : "CWE-1357",
       owaspRef: vulnerable ? "A06" : "A08",
-      evidence: [`version ${d.version}`, d.advisories?.length ? `avis ${d.advisories.slice(0, 5).join(", ")}` : null]
+      evidence: [`version ${d.version}`, advisories.length ? `avis ${advisories.slice(0, 5).join(", ")}` : null]
         .filter(Boolean)
         .join(" · "),
       remediation: vulnerable
-        ? d.fixAvailable
+        ? fixAvailable
           ? "Mettez à jour vers une version corrigée."
           : "Aucune version corrigée connue : remplacez la dépendance ou isolez son usage."
         : (d.reason ?? "Vérifiez la légitimité du paquet avant de l'utiliser."),
-      fixAvailable: d.fixAvailable ?? null,
+      fixAvailable: fixAvailable ?? null,
       sourceRef: { ...ref, ecosystem: d.ecosystem, name: d.name, version: d.version, trustScore: d.trustScore },
     });
   }

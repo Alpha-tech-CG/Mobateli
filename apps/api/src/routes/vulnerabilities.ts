@@ -2,6 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { prisma, type Prisma } from "@codegate/db";
 import {
   bulkVulnerabilitySchema,
+  findingFeedbackSchema,
+  type FindingFeedbackInput,
   slaPolicySchema,
   updateVulnerabilitySchema,
   vulnerabilitiesQuerySchema,
@@ -15,6 +17,7 @@ import { ensureOrgAssets } from "../lib/assets.js";
 import { DEFAULT_SLA, dueDate, slaFor } from "../lib/vuln-hub.js";
 import { createVulnerabilityTicket, TicketError } from "../lib/vuln-tickets.js";
 import { organizationScore } from "../analysis/priority.js";
+import { applyRepositoryVerdict } from "../lib/verdicts.js";
 
 /** Vulnerability Hub (extension plateforme §4.6). */
 
@@ -27,9 +30,11 @@ type Vuln = Prisma.VulnerabilityGetPayload<{ include: { asset: { select: { id: t
 
 /**
  * Apply a change to one vulnerability, with the module side effects that keep
- * verdicts consistent: a false positive on code becomes a suppression (so the
- * next analysis does not raise it again), an accepted infra risk becomes a
- * server risk acceptance (so the server score reflects it).
+ * verdicts consistent: on code, a false positive or accepted risk becomes the
+ * repository's verdict on that alert (same rules as the findings triage: a
+ * category for a false positive, an expiry for an accepted risk), so the next
+ * analysis does not raise it again; an accepted infra risk becomes a server
+ * risk acceptance, so the server score reflects it.
  */
 async function applyChange(
   v: Vuln,
@@ -49,18 +54,32 @@ async function applyChange(
     if (body.status === "open" || body.status === "in_progress") data.slaAlertedAt = null;
 
     const ref = v.sourceRef as Record<string, unknown>;
-    // Code: false positive ⇄ suppression.
-    if ((v.source === "pr" || v.source === "repo_scan") && typeof ref.findingFingerprint === "string" && typeof ref.repositoryId === "string") {
-      const where = { repositoryId: ref.repositoryId, fingerprint: ref.findingFingerprint };
-      if (body.status === "false_positive") {
-        await prisma.findingSuppression.upsert({
-          where: { repositoryId_fingerprint: where },
-          create: { ...where, reason: body.reason ?? null, createdById: actor.userId },
-          update: { reason: body.reason ?? null },
+    // Code: verdict on the alert, repository-wide (FindingFeedback).
+    if ((v.source === "pr" || v.source === "repo_scan") && typeof ref.findingFingerprint === "string" && typeof ref.repositoryId === "string" && (verdict || undoVerdict)) {
+      let input: FindingFeedbackInput | null = null;
+      if (verdict) {
+        const parsed = findingFeedbackSchema.safeParse({
+          verdict: body.status === "accepted" ? "accepted_risk" : "false_positive",
+          note: body.reason,
+          ...(body.category ? { category: body.category } : {}),
+          ...(body.expiresAt ? { expiresAt: body.expiresAt } : {}),
         });
-      } else if (v.status === "false_positive") {
-        await prisma.findingSuppression.deleteMany({ where });
+        if (!parsed.success) {
+          const field = parsed.error.issues[0]?.path.join(".");
+          return { error: field === "category" ? "category_required" : field === "expiresAt" ? "expiry_required" : "reason_required" };
+        }
+        input = parsed.data;
       }
+      await applyRepositoryVerdict(
+        {
+          repositoryId: ref.repositoryId,
+          fingerprint: ref.findingFingerprint,
+          ruleId: v.ruleId,
+          filePath: typeof ref.filePath === "string" ? ref.filePath : null,
+        },
+        input,
+        actor.userId,
+      );
     }
     // Infra: accepted ⇄ server risk acceptance.
     if (v.source === "infra" && typeof ref.serverId === "string" && typeof ref.checkId === "string") {
@@ -68,8 +87,8 @@ async function applyChange(
       if (body.status === "accepted") {
         await prisma.serverRiskAcceptance.upsert({
           where: { serverId_checkId: key },
-          create: { ...key, kind: "accepted", justification: body.reason!, acceptedById: actor.userId },
-          update: { kind: "accepted", justification: body.reason!, acceptedById: actor.userId },
+          create: { ...key, kind: "accepted", justification: body.reason!, acceptedById: actor.userId, expiresAt: body.expiresAt ? new Date(body.expiresAt) : null },
+          update: { kind: "accepted", justification: body.reason!, acceptedById: actor.userId, expiresAt: body.expiresAt ? new Date(body.expiresAt) : null },
         });
       } else if (v.status === "accepted") {
         await prisma.serverRiskAcceptance.deleteMany({ where: key });

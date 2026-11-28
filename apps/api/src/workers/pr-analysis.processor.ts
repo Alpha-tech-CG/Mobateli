@@ -1,9 +1,12 @@
 import { prisma, withDbRetry } from "@codegate/db";
 import { recordAudit } from "../lib/audit.js";
-import { fetchPrDiff } from "../lib/github-diff.js";
-import { analyzeDiff } from "../analysis/analyzer.js";
-import { enrichDependencies } from "../analysis/dependency-intel.js";
-import { decide } from "../analysis/risk.js";
+import { fetchDefaultBranchFile, fetchPrDiff } from "../lib/github-diff.js";
+import { judgementFor } from "../lib/exceptions.js";
+import { dependencyRow, findingRow } from "../lib/finding-rows.js";
+import { decisionTrace } from "../analysis/decision-trace.js";
+import { IGNORE_FILE, parseIgnoreFile } from "../analysis/ignore.js";
+import { resolveAnalysisSettings } from "@codegate/shared";
+import { runAnalysis } from "../analysis/engines/pipeline.js";
 import { buildPrComment } from "../analysis/explainer.js";
 import { resolveEnforcement } from "../analysis/policy.js";
 import { createCheckRun, upsertPrComment } from "../lib/github-feedback.js";
@@ -28,12 +31,17 @@ import { fromCodeAnalysis } from "../analysis/vuln-sources.js";
  * decision (Slack, remediation issues, GitHub check + comment) — cahier §5,
  * §6.2. Shared by the BullMQ worker and the inline (serverless) mode.
  */
-export async function processPrAnalysis(config: AppConfig, data: PrAnalysisJob): Promise<void> {
+export async function processPrAnalysis(
+  config: AppConfig,
+  data: PrAnalysisJob,
+  /** False while BullMQ will retry (queue mode); inline mode has no retry. */
+  attempt: { last: boolean } = { last: true },
+): Promise<void> {
   const { pullRequestId } = data;
 
   const pr = await prisma.pullRequest.findUnique({
     where: { id: pullRequestId },
-    include: { repository: true },
+    include: { repository: { include: { organization: { select: { analysisSettings: true } } } } },
   });
   if (!pr) return; // PR deleted between enqueue and processing.
 
@@ -42,37 +50,105 @@ export async function processPrAnalysis(config: AppConfig, data: PrAnalysisJob):
     data: { status: "analyzing" },
   });
 
-  // Fetch the diff from the SCM (GitHub App, or GitLab API token); without
-  // access, run on an empty diff (local dev / unconfigured) → clean result.
-  let diff = "";
+  // Fetch the diff from the SCM (GitHub App, or GitLab API token).
   const gitlab =
     pr.repository.provider === "gitlab"
       ? await gitlabForOrg(pr.repository.organizationId, config.ENCRYPTION_KEY)
       : null;
-  if (gitlab) {
-    diff = await fetchMrDiff(gitlab, pr.repository.externalId, pr.number);
-  } else if (pr.repository.installationId != null) {
-    const fetched = await fetchPrDiff(
-      config,
-      Number(pr.repository.installationId),
-      pr.repository.name,
-      pr.number,
-    );
-    if (fetched) diff = fetched;
+  if (!gitlab && pr.repository.installationId == null) {
+    // No way to read this PR's code (GitLab not connected, GitHub repo without
+    // an App installation). Analyzing an empty diff would show it "passed" —
+    // say instead that nothing was checked and a human must review it.
+    await prisma.pullRequest.update({
+      where: { id: pr.id },
+      data: { status: "escalated", riskScore: null },
+    });
+    await recordAudit({
+      organizationId: pr.repository.organizationId,
+      actorType: "system",
+      action: "pr.analysis_unavailable",
+      resourceType: "pull_request",
+      resourceId: pr.id,
+      metadata: { reason: "no_diff_source", provider: pr.repository.provider },
+    });
+    return;
   }
 
-  const suppressions = await prisma.findingSuppression.findMany({
-    where: { repositoryId: pr.repository.id },
-    select: { fingerprint: true },
+  let diff: string | null = null;
+  try {
+    diff = gitlab
+      ? await fetchMrDiff(gitlab, pr.repository.externalId, pr.number)
+      : await fetchPrDiff(
+          config,
+          Number(pr.repository.installationId),
+          pr.repository.name,
+          pr.number,
+        );
+  } catch {
+    diff = null;
+  }
+  if (diff == null) {
+    // Fail closed: an unreadable diff must never become a green check. While
+    // retries remain, give it back to the queue; then flag it for a human.
+    await prisma.pullRequest.update({
+      where: { id: pr.id },
+      data: { status: attempt.last ? "escalated" : "pending" },
+    });
+    if (attempt.last) {
+      await recordAudit({
+        organizationId: pr.repository.organizationId,
+        actorType: "system",
+        action: "pr.analysis_failed",
+        resourceType: "pull_request",
+        resourceId: pr.id,
+        metadata: { reason: "diff_unavailable" },
+      });
+    }
+    throw new Error("diff_unavailable");
+  }
+
+  // The team's verdicts on this repository (false positive / confirmed),
+  // keyed by alert fingerprint: they survive a re-analysis.
+  // A verdict lapses at its expiry date: the alert then comes back.
+  const now = new Date();
+  const verdicts = await prisma.findingFeedback.findMany({
+    where: { repositoryId: pr.repository.id, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+    select: { fingerprint: true, verdict: true },
   });
-  const base = analyzeDiff(diff, new Set(suppressions.map((s) => s.fingerprint)));
-  // Network enrichment (OSV, npm registry) — best effort, then re-decide.
-  const dependencies = await enrichDependencies(base.dependencies);
-  const result = {
-    ...base,
-    dependencies,
-    ...decide({ findings: base.findings, secrets: base.secrets, dependencies }),
-  };
+  const verdictOf = new Map(verdicts.map((v) => [v.fingerprint, v.verdict]));
+  // False positives and accepted risks are kept for the record, not scored.
+  const dismissed = new Set(verdicts.filter((v) => v.verdict !== "confirmed").map((v) => v.fingerprint));
+  // Approved exceptions and rules in observation (noisy or set by a reviewer).
+  const judge = await judgementFor(pr.repository.organizationId, pr.repository.id, pr.baseBranch, now);
+  // .codegateignore is read from the default branch, never from the PR head:
+  // a PR must not be able to exempt itself (see ignore.ts).
+  let ignoreFile: string | null = null;
+  if (!gitlab) {
+    try {
+      ignoreFile = await fetchDefaultBranchFile(
+        config,
+        Number(pr.repository.installationId),
+        pr.repository.name,
+        IGNORE_FILE,
+      );
+    } catch {
+      ignoreFile = null;
+    }
+  }
+  // The analysis pipeline (docs/ARCHITECTURE-ANALYSE.md): every engine with
+  // its status, the organization/repository parameters, the human
+  // false-positive verdicts. Binary engines (Semgrep, Trivy, native taint
+  // engine) only run with a worker — reported as skipped in serverless mode.
+  const result = await runAnalysis(diff, {
+    settings: resolveAnalysisSettings(
+      pr.repository.organization.analysisSettings,
+      pr.repository.analysisSettings,
+    ),
+    suppressed: dismissed,
+    judge,
+    ...(ignoreFile ? { isIgnored: parseIgnoreFile(ignoreFile) } : {}),
+    runtime: { worker: config.ANALYSIS_MODE === "queue" },
+  });
 
   // Replace previous findings for this PR (idempotent re-analysis), then
   // persist the new set and the decision — atomically, with retry on a
@@ -84,32 +160,19 @@ export async function processPrAnalysis(config: AppConfig, data: PrAnalysisJob):
       prisma.secretFinding.deleteMany({ where: { pullRequestId: pr.id } }),
       prisma.finding.createMany({
         data: [
-          ...result.findings.map((f) => ({ f, status: "open" as const })),
-          // Human-confirmed false positives: kept for the record, not scored.
-          ...result.suppressed.map((f) => ({ f, status: "false_positive" as const })),
-        ].map(({ f, status }) => ({
-          pullRequestId: pr.id,
-          type: f.type,
-          severity: f.severity,
-          title: f.title,
-          description: f.description,
-          filePath: f.filePath ?? null,
-          line: f.line ?? null,
-          ruleId: f.ruleId ?? null,
-          remediation: f.remediation ?? null,
-          status,
-        })),
+          ...result.findings.map((f) =>
+            findingRow(pr.id, f, verdictOf.get(f.fingerprint ?? "") === "confirmed" ? "acknowledged" : "open"),
+          ),
+          // Team verdicts (false positive, accepted risk) and approved
+          // exceptions: kept for the record and the metrics, not scored.
+          ...result.suppressed.map((f) =>
+            findingRow(pr.id, f, verdictOf.get(f.fingerprint ?? "") === "accepted_risk" ? "accepted_risk" : "false_positive"),
+          ),
+          ...result.excepted.map((f) => findingRow(pr.id, f, "suppressed")),
+        ],
       }),
       prisma.dependency.createMany({
-        data: result.dependencies.map((d) => ({
-          pullRequestId: pr.id,
-          ecosystem: d.ecosystem,
-          name: d.name,
-          version: d.version,
-          trustScore: d.trustScore,
-          riskLevel: d.riskLevel,
-          reason: d.reason ?? null,
-        })),
+        data: [...result.dependencies, ...result.exceptedDependencies].map((d) => dependencyRow(pr.id, d)),
       }),
       prisma.secretFinding.createMany({
         data: result.secrets.map((s) => ({
@@ -134,7 +197,11 @@ export async function processPrAnalysis(config: AppConfig, data: PrAnalysisJob):
       assetId: asset.id,
       source: "pr",
       scopeKey: pr.id,
-      items: fromCodeAnalysis(result, { pullRequestId: pr.id, repositoryId: pr.repository.id, number: pr.number }),
+      items: fromCodeAnalysis(
+        result,
+        { pullRequestId: pr.id, repositoryId: pr.repository.id, number: pr.number },
+        (fp) => verdictOf.get(fp ?? ""),
+      ),
     });
   });
 
@@ -149,6 +216,14 @@ export async function processPrAnalysis(config: AppConfig, data: PrAnalysisJob):
       decision: result.decision,
       status: result.status,
       engine: result.engine,
+      // Traceability of a block: which proven alert decided it (rule, place,
+      // proof level, fingerprint). The policy applied is recorded with the
+      // GitHub/GitLab feedback (pr.feedback_posted).
+      decidedBy: JSON.parse(JSON.stringify(decisionTrace(result))),
+      inObservation: result.findings.filter((f) => f.details?.observationReason).length,
+      excepted: result.excepted.length + result.exceptedDependencies.length,
+      // Which engines ran / were skipped / failed — shown on the PR page.
+      engines: JSON.parse(JSON.stringify(result.engines ?? {})),
       counts: {
         findings: result.findings.length,
         secrets: result.secrets.length,
@@ -304,7 +379,7 @@ export async function processPrAnalysis(config: AppConfig, data: PrAnalysisJob):
     pr.repository.protectionLevel,
     policies,
   );
-  const comment = buildPrComment(result);
+  const comment = buildPrComment(result, { suppressed: result.suppressed.length });
   const installationId = Number(pr.repository.installationId);
 
   try {

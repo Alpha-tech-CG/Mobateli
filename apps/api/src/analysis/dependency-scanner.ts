@@ -15,7 +15,27 @@ const POPULAR_NPM = [
   "zod", "prisma", "@prisma/client", "typescript", "eslint", "jest", "vitest",
   "webpack", "vite", "rollup", "babel", "moment", "dayjs", "uuid", "bcrypt",
   "jsonwebtoken", "cors", "body-parser", "mongoose", "pg", "redis", "ioredis",
+  // Frequent typosquatting targets (names ≥ 6 chars to keep short-name
+  // collisions out — see the length rule in nearestPopular).
+  "cross-env", "request", "node-fetch", "nodemon", "rimraf", "mkdirp", "semver",
+  "yargs", "inquirer", "minimist", "underscore", "jquery", "socket.io", "mysql2",
+  "sequelize", "typeorm", "graphql", "nodemailer", "multer", "passport", "helmet",
+  "cookie-parser", "express-session", "tailwindcss", "postcss", "autoprefixer",
+  "prettier", "ts-node", "electron", "puppeteer", "playwright", "cheerio",
+  "coffee-script", "event-stream", "discord.js", "web3", "ethers",
 ];
+
+// Well-known, legitimate packages whose names happen to sit a short edit
+// distance from a popular one (preact≈react, redux≈redis, knex≈next…). Without
+// this list a pure edit-distance check flags them as critical typosquats and
+// blocks the PR — the dominant source of false positives. Exact matches here
+// are never treated as suspicious.
+const KNOWN_LEGIT = new Set([
+  "preact", "redux", "@reduxjs/toolkit", "react-redux", "bootstrap",
+  "knex", "yup", "joi", "jose", "got", "ky", "ora", "zx", "chai", "mocha",
+  "nanoid", "esbuild", "tslib", "clsx", "swr", "mobx", "luxon", "undici",
+  "pino", "cosmiconfig", "picocolors", "date-fns",
+]);
 
 /**
  * Edit distance where swapping two adjacent letters counts as one typo
@@ -39,17 +59,31 @@ export function levenshtein(a: string, b: string): number {
   return d[m]![n]!;
 }
 
+/** Same edit distance under main's name (benchmarks and tests use it). */
+export const editDistance = levenshtein;
+
+/** Name with separators dropped: `crossenv` and `cross-env` collide. */
+const squash = (name: string) => name.replace(/[-_.]/g, "");
+
 /** Closest popular package within a small edit distance (a typosquat target). */
 export function nearestPopular(
   name: string,
   ecosystem: DepEntry["ecosystem"] = "npm",
 ): { target: string; distance: number } | null {
   if (ecosystem === "Go") return null; // module paths are host-qualified
+  if (ecosystem === "npm" && KNOWN_LEGIT.has(name)) return null; // preact, redux, knex…
   const popular = ecosystem === "PyPI" ? POPULAR_PYPI : POPULAR_NPM;
   const normalized = ecosystem === "PyPI" ? name.toLowerCase().replace(/[_.]/g, "-") : name;
   let best: { target: string; distance: number } | null = null;
   for (const pkg of popular) {
     if (pkg === normalized) return null; // exact match ⇒ legitimate, not a squat
+  }
+  for (const pkg of popular) {
+    // Same name once separators are dropped (`crossenv` vs `cross-env`): the
+    // classic squat of a hyphenated package — one edit, whatever the length.
+    if (squash(pkg) === squash(normalized) && pkg.length >= 5) {
+      return { target: pkg, distance: 1 };
+    }
     const d = levenshtein(normalized, pkg);
     const shortest = Math.min(normalized.length, pkg.length);
     // ≤ 4 letters: any two names are a couple of edits apart — no signal.
@@ -72,6 +106,26 @@ interface DepEntry {
   name: string;
   version: string;
   ecosystem: "npm" | "PyPI" | "Go";
+  /** Declared in devDependencies: tooling, not shipped to production. */
+  dev?: boolean;
+}
+
+/**
+ * The package.json section of each ADDED line of a diff, in order (a hunk
+ * that starts inside a section without its header gives "" — treated as
+ * production, the cautious reading).
+ */
+function npmSectionsOfAddedLines(diff: ParsedDiff, file: string): string[] {
+  const out: string[] = [];
+  let section = "";
+  for (const l of diff.newSideByFile.get(file) ?? []) {
+    if (l.hunkStart) section = "";
+    const header = l.content.match(/^\s*"(\w+)"\s*:\s*\{/);
+    if (header) section = header[1]!;
+    else if (/^\s*\}/.test(l.content)) section = "";
+    if (l.added) out.push(section);
+  }
+  return out;
 }
 
 const NOT_DEPENDENCIES = new Set([
@@ -113,7 +167,9 @@ export function extractAddedDependencies(diff: ParsedDiff): DepEntry[] {
         const block = pkg[section];
         if (!block || typeof block !== "object") continue;
         for (const [name, version] of Object.entries(block as Record<string, unknown>)) {
-          if (typeof version === "string") deps.push({ name, version, ecosystem: "npm" });
+          if (typeof version === "string") {
+            deps.push({ name, version, ecosystem: "npm", ...(section === "devDependencies" ? { dev: true } : {}) });
+          }
         }
       }
       parsedManifests.add(file);
@@ -122,15 +178,21 @@ export function extractAddedDependencies(diff: ParsedDiff): DepEntry[] {
     }
   }
 
+  const sections = new Map<string, string[]>();
+  const seenInFile = new Map<string, number>();
   for (const { file, content } of diff.addedLines) {
     const base = file.split("/").pop() ?? file;
     if (base === "package.json") {
       if (parsedManifests.has(file)) continue;
+      if (!sections.has(file)) sections.set(file, npmSectionsOfAddedLines(diff, file));
+      const index = seenInFile.get(file) ?? 0;
+      seenInFile.set(file, index + 1);
+      const section = sections.get(file)![index] ?? "";
       const m = content.match(npmEntry);
       // Scripts ("test": "mocha …"), engines and URLs are not dependencies:
       // keep entries whose value looks like a version specifier.
       if (m && !NOT_DEPENDENCIES.has(m[1]!) && looksLikeVersionSpec(m[2]!)) {
-        deps.push({ name: m[1]!, version: m[2]!, ecosystem: "npm" });
+        deps.push({ name: m[1]!, version: m[2]!, ecosystem: "npm", ...(section === "devDependencies" ? { dev: true } : {}) });
       }
     } else if (/^requirements.*\.txt$/.test(base)) {
       if (/^\s*(-|#|$)/.test(content) || content.includes("://")) continue;
@@ -157,12 +219,22 @@ export function scoreDependency(dep: DepEntry): DependencyResult {
   let trust = 80;
   let risk: DependencyResult["riskLevel"] = "low";
 
+  // Known-legitimate npm packages skip every name heuristic (e.g. "bootstrap"
+  // read as an install-script bait, "preact" as a squat of "react").
+  if (dep.ecosystem === "npm" && KNOWN_LEGIT.has(dep.name)) {
+    return { ecosystem: dep.ecosystem, name: dep.name, version: dep.version, trustScore: trust, riskLevel: "low" };
+  }
+
+  // A name close to a popular package is a strong hint, never a proof on its
+  // own: "high" (human review). It becomes critical only together with
+  // another critical signal (install scripts, unknown or brand-new package…)
+  // — see dependency-intel.
   const squat = nearestPopular(dep.name, dep.ecosystem);
   if (squat) {
-    trust -= 25;
-    risk = "medium";
+    trust -= 60;
+    risk = "high";
     reasons.push(
-      `Nom proche de "${squat.target}" (distance ${squat.distance}) — signal à vérifier, insuffisant seul pour conclure à un typosquatting.`,
+      `Nom très proche de "${squat.target}" (distance ${squat.distance}) — typosquatting possible, à vérifier.`,
     );
   }
 
@@ -190,6 +262,8 @@ export function scoreDependency(dep: DepEntry): DependencyResult {
     version: dep.version,
     trustScore: trust,
     riskLevel: risk,
+    ...(squat ? { typosquatOf: squat.target } : {}),
+    ...(dep.dev ? { dev: true } : {}),
     ...(reasons.length ? { reason: reasons.join(" ") } : {}),
   };
 }

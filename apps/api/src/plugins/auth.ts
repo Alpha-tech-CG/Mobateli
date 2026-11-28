@@ -14,6 +14,8 @@ export interface AuthPrincipal {
   mfa?: boolean;
   /** Set when the request is authenticated by an organization API key. */
   apiKeyId?: string;
+  /** Issued-at (seconds), set by @fastify/jwt. */
+  iat?: number;
 }
 
 /** Organization API keys (extension plateforme §8.2): `cgk_` + 32 random bytes. */
@@ -30,6 +32,11 @@ async function principalFromApiKey(key: string): Promise<AuthPrincipal | null> {
   if (!row || row.revokedAt || (row.expiresAt && row.expiresAt <= new Date())) return null;
   const role = API_KEY_ROLE[row.scope];
   if (!role) return null;
+  // A key dies with the access of the person who created it.
+  if (row.createdById) {
+    const creator = await prisma.user.findUnique({ where: { id: row.createdById }, select: { active: true, organizationId: true } });
+    if (!creator?.active || creator.organizationId !== row.organizationId) return null;
+  }
   if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > LAST_USED_RESOLUTION_MS) {
     await prisma.apiKey.update({ where: { id: row.id }, data: { lastUsedAt: new Date() } });
   }
@@ -64,11 +71,38 @@ declare module "@fastify/jwt" {
   }
 }
 
+/** The account behind a session, as stored now (not as the token says). */
+export interface SessionAccount {
+  active: boolean;
+  role: Role;
+  organizationId: string;
+  /** Sessions issued before this instant are void (password reset). */
+  sessionsRevokedAt?: Date | null;
+}
+
+const loadAccountFromDb = (p: AuthPrincipal): Promise<SessionAccount | null> =>
+  prisma.user.findUnique({
+    where: { id: p.userId },
+    select: { active: true, role: true, organizationId: true, sessionsRevokedAt: true },
+  });
+
 async function authPlugin(
   app: FastifyInstance,
-  opts: { jwtSecret: string; mfaRequiredForAdmins: boolean },
+  opts: {
+    jwtSecret: string;
+    mfaRequiredForAdmins: boolean;
+    /** Account lookup (database by default; injectable for unit tests). */
+    loadAccount?: (principal: AuthPrincipal) => Promise<SessionAccount | null>;
+  },
 ) {
-  await app.register(fastifyJwt, { secret: opts.jwtSecret, sign: { expiresIn: SESSION_TTL } });
+  // Pin the algorithm on both sides: tokens are only ever HS256-signed by
+  // this API, so nothing else (`none`, RS*/ES* key confusion) is accepted.
+  await app.register(fastifyJwt, {
+    secret: opts.jwtSecret,
+    sign: { algorithm: "HS256", expiresIn: SESSION_TTL },
+    verify: { algorithms: ["HS256"] },
+  });
+  const loadAccount = opts.loadAccount ?? loadAccountFromDb;
 
   app.decorate("authenticate", async (req: FastifyRequest, reply: FastifyReply) => {
     const header = req.headers.authorization ?? "";
@@ -83,10 +117,23 @@ async function authPlugin(
     }
     try {
       await req.jwtVerify();
-      req.principal = req.user;
     } catch {
       await reply.code(401).send({ error: "unauthorized" });
+      return;
     }
+    // Re-check the account on every request: a deprovisioned (SCIM) or
+    // deactivated user is locked out immediately, and a role change takes
+    // effect without waiting for the token to expire.
+    const user = await loadAccount(req.user);
+    if (!user || !user.active || user.organizationId !== req.user.organizationId) {
+      await reply.code(401).send({ error: "unauthorized" });
+      return;
+    }
+    if (user.sessionsRevokedAt && (req.user.iat ?? 0) * 1000 < user.sessionsRevokedAt.getTime()) {
+      await reply.code(401).send({ error: "unauthorized" });
+      return;
+    }
+    req.principal = { ...req.user, role: user.role };
   });
 
   app.decorate("requireRole", (...roles: Role[]) => {

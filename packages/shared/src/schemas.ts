@@ -17,7 +17,9 @@ import {
  * for request shapes — the API validates every input against them (cahier §13.4).
  */
 
-export const emailSchema = z.string().email().max(320);
+// Normalized: "Zlat@CodeGate.dev " and "zlat@codegate.dev" are one account —
+// otherwise a capital letter at login reads as "no such user".
+export const emailSchema = z.string().trim().toLowerCase().email().max(320);
 
 /**
  * Password policy: min 12 chars. We do not cap length aggressively (argon2
@@ -33,6 +35,10 @@ export const signupSchema = z.object({
   password: passwordSchema,
   name: z.string().min(1).max(120),
   organizationName: z.string().min(1).max(120),
+  /** The terms (CGU/CGV, privacy policy, DPA) must be accepted to sign up. */
+  acceptTerms: z.literal(true, { message: "Acceptez les conditions générales pour créer un compte" }),
+  /** Version of the legal texts shown to the user (LEGAL_VERSION on the web). */
+  termsVersion: z.string().trim().min(1).max(40).optional(),
 });
 export type SignupInput = z.infer<typeof signupSchema>;
 
@@ -52,6 +58,29 @@ export const mfaVerifySchema = z.object({
 });
 export type MfaVerifyInput = z.infer<typeof mfaVerifySchema>;
 
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(256),
+    newPassword: passwordSchema,
+  })
+  .refine((v) => v.currentPassword !== v.newPassword, {
+    message: "Le nouveau mot de passe doit être différent de l'actuel",
+    path: ["newPassword"],
+  });
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+
+/** One-time token from an email link (base64url, 256 bits). */
+const emailTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{20,100}$/, "Lien invalide");
+
+export const forgotPasswordSchema = z.object({ email: emailSchema });
+export const resetPasswordSchema = z.object({ token: emailTokenSchema, password: passwordSchema });
+export const verifyEmailSchema = z.object({ token: emailTokenSchema });
+export const acceptInviteSchema = z.object({
+  token: emailTokenSchema,
+  password: passwordSchema,
+  name: z.string().trim().min(1).max(120).optional(),
+});
+
 export const inviteMemberSchema = z.object({
   email: emailSchema,
   role: z.enum(ROLES),
@@ -64,7 +93,7 @@ export const updateMemberSchema = z
 export type UpdateMemberInput = z.infer<typeof updateMemberSchema>;
 
 export const createPolicySchema = z.object({
-  repositoryId: z.string().uuid().nullable().optional(),
+  repositoryId: z.uuid().nullable().optional(),
   rule: z.string().min(1).max(120),
   action: z.enum(["allow", "warn", "block", "require_approval"]),
   severityThreshold: z.enum(SEVERITIES),
@@ -79,7 +108,7 @@ export const setAgentPolicySchema = z.object({
 export type SetAgentPolicyInput = z.infer<typeof setAgentPolicySchema>;
 
 export const guardActionSchema = z.object({
-  repositoryId: z.string().uuid(),
+  repositoryId: z.uuid(),
   permission: z.enum(AGENT_PERMISSIONS),
   /** The package name, domain, command or path the agent wants to act on. */
   target: z.string().max(500).optional(),
@@ -88,9 +117,9 @@ export const guardActionSchema = z.object({
 export type GuardActionInput = z.infer<typeof guardActionSchema>;
 
 export const auditQuerySchema = z.object({
-  repositoryId: z.string().uuid().optional(),
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
+  repositoryId: z.uuid().optional(),
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
   action: z.string().max(80).optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
@@ -98,9 +127,9 @@ export type AuditQueryInput = z.infer<typeof auditQuerySchema>;
 
 export const auditExportSchema = z.object({
   format: z.enum(["json", "csv", "pdf"]).default("json"),
-  repositoryId: z.string().uuid().optional(),
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
+  repositoryId: z.uuid().optional(),
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
   severityThreshold: z.enum(SEVERITIES).optional(),
 });
 export type AuditExportInput = z.infer<typeof auditExportSchema>;
@@ -111,14 +140,26 @@ export const connectLinearSchema = z.object({
 });
 export type ConnectLinearInput = z.infer<typeof connectLinearSchema>;
 
+/**
+ * The server POSTs to these URLs, so they are pinned to the real providers
+ * over HTTPS — an arbitrary URL would let a user aim the API at internal
+ * services (SSRF).
+ */
 export const connectSlackSchema = z.object({
-  webhookUrl: z.string().url().max(500),
+  webhookUrl: z
+    .string()
+    .url()
+    .max(500)
+    .refine(
+      (u) => u.startsWith("https://hooks.slack.com/"),
+      "URL de webhook Slack attendue (https://hooks.slack.com/…)",
+    ),
 });
 export type ConnectSlackInput = z.infer<typeof connectSlackSchema>;
 
 export const connectSamlSchema = z.object({
   idpEntityId: z.string().min(1).max(300),
-  idpSsoUrl: z.string().url().max(500),
+  idpSsoUrl: z.url().max(500),
   /** IdP signing certificate (PEM body, base64) used to verify assertions. */
   idpCert: z.string().min(50).max(10000),
 });
@@ -136,7 +177,14 @@ export const connectGitlabApiSchema = z.object({
 });
 
 export const connectJiraSchema = z.object({
-  baseUrl: z.string().url().max(300),
+  baseUrl: z
+    .string()
+    .url()
+    .max(300)
+    .refine(
+      (u) => /^https:\/\/[a-z0-9-]+\.atlassian\.net(\/.*)?$/i.test(u),
+      "URL Jira Cloud attendue (https://<site>.atlassian.net)",
+    ),
   email: emailSchema,
   apiToken: z.string().min(10).max(500),
   projectKey: z.string().min(1).max(50),
@@ -151,9 +199,12 @@ export const findingsQuerySchema = z.object({
 });
 
 export const updateFindingSchema = z.object({
-  status: z.enum(FINDING_STATUSES),
+  // "suppressed" is set by an approved exception, never by hand.
+  status: z.enum(["open", "acknowledged", "resolved", "false_positive", "accepted_risk"]),
   /** Why it is a false positive / accepted — kept in the audit trail. */
   reason: z.string().max(500).optional(),
+  category: z.enum(["wrong_file", "wrong_line", "wrong_framework", "wrong_rule", "wrong_context", "duplicate", "too_vague"]).optional(),
+  expiresAt: z.string().datetime().optional(),
 });
 export type UpdateFindingInput = z.infer<typeof updateFindingSchema>;
 
@@ -190,6 +241,11 @@ export const githubManifestCompleteSchema = z.object({
 export const linkGithubSchema = z.object({
   installationId: z.coerce.number().int().positive(),
   state: z.string().min(20).max(2000),
+  /**
+   * One-time OAuth code GitHub adds when the App requests user authorization
+   * during installation: proves the user can access the installation.
+   */
+  code: z.string().min(1).max(200).optional(),
 });
 
 // ─── Infra Shield (extension §3) ──────────────────────────
@@ -459,12 +515,22 @@ export type RestoreTestReport = z.infer<typeof restoreTestReportSchema>;
 
 /** Pagination shared across list endpoints. */
 export const paginationSchema = z.object({
-  cursor: z.string().uuid().optional(),
+  cursor: z.uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 export type PaginationInput = z.infer<typeof paginationSchema>;
 
 // ─── Asset Inventory & Vulnerability Hub (extension plateforme §4.1, §4.6) ──
+
+const FALSE_POSITIVE_CATEGORIES_HUB = [
+  "wrong_file",
+  "wrong_line",
+  "wrong_framework",
+  "wrong_rule",
+  "wrong_context",
+  "duplicate",
+  "too_vague",
+] as const;
 
 /** Types a person can declare by hand; the others come from the modules. */
 export const MANUAL_ASSET_TYPES = ["domain", "url", "api", "cloud_resource", "database", "server", "service"] as const;
@@ -533,6 +599,10 @@ export const updateVulnerabilitySchema = z
     status: z.enum(VULN_STATUSES),
     /** Required for accepted / false_positive — kept in the audit trail. */
     reason: z.string().trim().min(3).max(500),
+    /** Code alerts: why it is a false positive (same categories as the findings triage). */
+    category: z.enum(FALSE_POSITIVE_CATEGORIES_HUB),
+    /** Accepted risk: until when (required for code alerts, optional for servers). */
+    expiresAt: z.string().datetime(),
     assigneeId: z.string().uuid().nullable(),
     team: team.nullable(),
     dueAt: z.string().datetime().nullable(),
@@ -567,3 +637,123 @@ export const createApiKeySchema = z.object({
   expiresInDays: z.number().int().min(1).max(730).nullable().default(90),
 });
 export type CreateApiKeyInput = z.infer<typeof createApiKeySchema>;
+// ─── Anti-noise governance: verdicts, exceptions, rules, contests ─────────
+
+/** Why a team says an alert is wrong — feeds the rule's improvement. */
+export const FALSE_POSITIVE_CATEGORIES = [
+  "wrong_file",
+  "wrong_line",
+  "wrong_framework",
+  "wrong_rule",
+  "wrong_context",
+  "duplicate",
+  "too_vague",
+] as const;
+export type FalsePositiveCategory = (typeof FALSE_POSITIVE_CATEGORIES)[number];
+
+/** A verdict never lasts forever: at most a year, then the alert comes back. */
+const MAX_VERDICT_DAYS = 365;
+const futureDate = z
+  .string()
+  .datetime()
+  .refine((d) => new Date(d).getTime() > Date.now(), "La date d'expiration doit être dans le futur")
+  .refine(
+    (d) => new Date(d).getTime() <= Date.now() + MAX_VERDICT_DAYS * 86_400_000,
+    `Au plus ${MAX_VERDICT_DAYS} jours`,
+  );
+
+/**
+ * The team's verdict on one alert. A false positive needs a category and a
+ * reason; an accepted risk a reason and an expiry date. Both lapse (a false
+ * positive after 90 days by default).
+ */
+export const findingFeedbackSchema = z
+  .object({
+    verdict: z.enum(["false_positive", "confirmed", "accepted_risk"]),
+    note: z.string().trim().max(500).optional(),
+    category: z.enum(FALSE_POSITIVE_CATEGORIES).optional(),
+    expiresAt: futureDate.optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.verdict !== "confirmed" && (v.note ?? "").length < 5) {
+      ctx.addIssue({ code: "custom", path: ["note"], message: "Raison obligatoire (5 caractères minimum)" });
+    }
+    if (v.verdict === "false_positive" && !v.category) {
+      ctx.addIssue({ code: "custom", path: ["category"], message: "Catégorie de faux positif obligatoire" });
+    }
+    if (v.verdict === "accepted_risk" && !v.expiresAt) {
+      ctx.addIssue({ code: "custom", path: ["expiresAt"], message: "Date d'échéance obligatoire pour un risque accepté" });
+    }
+  });
+export type FindingFeedbackInput = z.infer<typeof findingFeedbackSchema>;
+
+/**
+ * A controlled exception. Never global by default: it targets a repository
+ * unless `orgWide` is set, and it must name what it covers. An expiry date is
+ * required unless `permanent` (Security Manager approval only).
+ */
+export const createExceptionSchema = z
+  .object({
+    repositoryId: z.string().uuid().optional(),
+    orgWide: z.boolean().default(false),
+    ruleId: z.string().trim().min(1).max(120).optional(),
+    pathGlob: z.string().trim().min(1).max(300).optional(),
+    riskType: z.string().trim().min(1).max(40).optional(),
+    dependency: z.string().trim().min(1).max(214).optional(),
+    dependencyVersion: z.string().trim().min(1).max(100).optional(),
+    branch: z.string().trim().min(1).max(200).optional(),
+    environment: z.enum(["production", "staging", "development"]).optional(),
+    reason: z.string().trim().min(10).max(1000),
+    ticketUrl: z.string().url().max(500).optional(),
+    expiresAt: futureDate.optional(),
+    permanent: z.boolean().default(false),
+  })
+  .superRefine((v, ctx) => {
+    if (!v.ruleId && !v.pathGlob && !v.riskType && !v.dependency) {
+      ctx.addIssue({ code: "custom", path: ["ruleId"], message: "Précisez ce que couvre l'exception (règle, chemin, type de risque ou dépendance)" });
+    }
+    if (!v.repositoryId && !v.orgWide) {
+      ctx.addIssue({ code: "custom", path: ["repositoryId"], message: "Dépôt obligatoire (ou exception explicitement à l'échelle de l'organisation)" });
+    }
+    if (v.dependencyVersion && !v.dependency) {
+      ctx.addIssue({ code: "custom", path: ["dependencyVersion"], message: "Une version suppose une dépendance" });
+    }
+    if (!v.permanent && !v.expiresAt) {
+      ctx.addIssue({ code: "custom", path: ["expiresAt"], message: "Date d'expiration obligatoire" });
+    }
+    if (v.permanent && v.expiresAt) {
+      ctx.addIssue({ code: "custom", path: ["permanent"], message: "Une exception permanente n'a pas de date d'expiration" });
+    }
+  });
+export type CreateExceptionInput = z.infer<typeof createExceptionSchema>;
+
+export const RULE_FEEDBACK_KINDS = [
+  "noisy",
+  "useless",
+  "improve",
+  "disable",
+  "restrict",
+  "raise_severity",
+  "lower_severity",
+] as const;
+export type RuleFeedbackKind = (typeof RULE_FEEDBACK_KINDS)[number];
+
+export const ruleFeedbackSchema = z.object({
+  kind: z.enum(RULE_FEEDBACK_KINDS),
+  note: z.string().trim().max(1000).optional(),
+  findingId: z.string().uuid().optional(),
+});
+
+export const ruleSettingSchema = z.object({
+  mode: z.enum(["active", "observation"]),
+  reason: z.string().trim().min(5).max(500),
+});
+
+export const contestBlockSchema = z.object({
+  reason: z.string().trim().min(10).max(1000),
+});
+
+export const resolveContestSchema = z.object({
+  decision: z.enum(["upheld", "overturned"]),
+  resolution: z.string().trim().min(5).max(1000),
+});

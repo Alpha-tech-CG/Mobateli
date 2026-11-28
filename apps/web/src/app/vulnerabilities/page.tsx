@@ -10,7 +10,9 @@ import { formatDate, isOverdue, VULN_SOURCE_LABEL, VULN_STATUS_LABEL } from "@/l
 
 const ERRORS: Record<string, string> = {
   forbidden: "Votre rôle ne permet pas cette action.",
-  reason_required: "Indiquez une justification (3 caractères minimum).",
+  reason_required: "Indiquez une justification (5 caractères minimum).",
+  category_required: "Choisissez pourquoi l'alerte est fausse.",
+  expiry_required: "Fixez une échéance (dans le futur, un an au plus) pour un risque accepté sur du code.",
   assignee_not_member: "Cette personne n'est pas membre active de l'organisation.",
   linear_not_connected: "Connectez Linear dans Intégrations.",
   jira_not_connected: "Connectez Jira dans Intégrations.",
@@ -25,6 +27,15 @@ const errorText = (err: unknown) =>
 const inputClass =
   "rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring";
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
+const FP_CATEGORIES: { value: string; label: string }[] = [
+  { value: "wrong_context", label: "Contexte mal compris" },
+  { value: "wrong_rule", label: "Règle inadaptée" },
+  { value: "wrong_framework", label: "Framework non reconnu" },
+  { value: "wrong_file", label: "Mauvais fichier" },
+  { value: "wrong_line", label: "Mauvaise ligne" },
+  { value: "duplicate", label: "Doublon" },
+  { value: "too_vague", label: "Trop vague" },
+];
 
 interface Filters {
   status: string;
@@ -282,6 +293,8 @@ function Detail({
   onClose: () => void;
 }) {
   const [reason, setReason] = useState("");
+  const [category, setCategory] = useState("wrong_context");
+  const [until, setUntil] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -314,6 +327,8 @@ function Detail({
   }
 
   const active = v.status === "open" || v.status === "in_progress";
+  const onCode = v.source === "pr" || v.source === "repo_scan";
+  const expiresAt = until ? new Date(`${until}T23:59:59`).toISOString() : undefined;
 
   return (
     <Card className="space-y-4 p-5">
@@ -394,13 +409,37 @@ function Detail({
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
               />
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs text-muted-foreground">Accepté jusqu&apos;au{onCode ? "" : " (facultatif)"}</span>
+                  <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} className={`${inputClass} w-full`} />
+                </label>
+                {onCode ? (
+                  <label className="block">
+                    <span className="mb-1 block text-xs text-muted-foreground">Pourquoi c&apos;est faux</span>
+                    <select value={category} onChange={(e) => setCategory(e.target.value)} className={`${inputClass} w-full`}>
+                      {FP_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
               <div className="flex flex-wrap gap-2">
-                <Action disabled={busy || reason.trim().length < 3} onClick={() => void patch({ status: "accepted", reason: reason.trim() })}>Accepter le risque</Action>
-                <Action disabled={busy || reason.trim().length < 3} onClick={() => void patch({ status: "false_positive", reason: reason.trim() })}>Faux positif</Action>
+                <Action
+                  disabled={busy || reason.trim().length < 5 || (onCode && !until)}
+                  onClick={() => void patch({ status: "accepted", reason: reason.trim(), ...(expiresAt ? { expiresAt } : {}) })}
+                >
+                  Accepter le risque
+                </Action>
+                <Action
+                  disabled={busy || reason.trim().length < 5}
+                  onClick={() => void patch({ status: "false_positive", reason: reason.trim(), ...(onCode ? { category } : {}) })}
+                >
+                  Faux positif
+                </Action>
               </div>
               <p className="text-xs text-muted-foreground">
-                Un faux positif sur du code n&apos;est plus remonté aux analyses suivantes ; un risque accepté sur un serveur est
-                reflété dans son score.
+                Sur du code, le verdict vaut pour cette alerte dans tout le dépôt et expire (90 jours pour un faux positif) ;
+                un risque accepté sur un serveur est reflété dans son score.
               </p>
             </div>
           ) : null}

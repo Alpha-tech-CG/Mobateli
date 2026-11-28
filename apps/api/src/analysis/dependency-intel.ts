@@ -97,6 +97,17 @@ interface PypiDoc {
 /** Go module paths escape capitals as "!x" on the module proxy. */
 const goEscape = (path: string) => path.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`);
 
+/**
+ * An install script that runs nothing: `echo '…'`, `true`, `exit 0`, `:`,
+ * or a chain of those (e.g. @google/genai's "echo 'preinstall: no-op'").
+ */
+export function isNoOpScript(script: string): boolean {
+  return script
+    .split(/&&|;|\|\|/)
+    .map((part) => part.trim())
+    .every((part) => part === "" || /^(echo(\s.*)?|true|:|exit\s+0|node\s+-e\s+(['"])\s*\3)$/.test(part));
+}
+
 async function registryFacts(fetchImpl: typeof fetch, dep: DependencyResult): Promise<RegistryFacts> {
   if (dep.ecosystem === "npm") {
     const [doc, downloads] = await Promise.all([
@@ -106,14 +117,19 @@ async function registryFacts(fetchImpl: typeof fetch, dep: DependencyResult): Pr
     if (doc.status === 404) return { missing: true, installHooks: [] };
     const body = doc.body;
     const license = body ? (typeof body.license === "string" ? body.license : body.license?.type) ?? null : undefined;
+    // The installed version's scripts when the lockfile told us, else latest.
     const latest = body?.["dist-tags"]?.latest;
-    const scripts = latest ? body?.versions?.[latest]?.scripts : undefined;
+    const version = dep.resolvedVersion && body?.versions?.[dep.resolvedVersion] ? dep.resolvedVersion : latest;
+    const scripts = version ? body?.versions?.[version]?.scripts : undefined;
     return {
       missing: false,
       ...(body?.time?.created ? { created: new Date(body.time.created) } : {}),
       ...(body ? { maintainers: body.maintainers?.length ?? 0 } : {}),
       ...(license !== undefined ? { license } : {}),
-      installHooks: ["preinstall", "install", "postinstall"].filter((h) => scripts?.[h]),
+      installHooks: ["preinstall", "install", "postinstall"].filter((h) => {
+        const script = scripts?.[h];
+        return typeof script === "string" && !isNoOpScript(script);
+      }),
       ...(downloads.body?.downloads !== undefined ? { weeklyDownloads: downloads.body.downloads } : {}),
     };
   }
@@ -156,7 +172,8 @@ export async function enrichDependencies(
   if (!npm.length) return deps;
 
   // One OSV batch call for all packages.
-  const versions = npm.map((d) => baseVersion(d.version));
+  // The installed version when a lockfile told us, else the range's floor.
+  const versions = npm.map((d) => d.resolvedVersion ?? baseVersion(d.version));
   const osv = await getJson<{ results: { vulns?: { id: string }[] }[] }>(
     fetchImpl,
     "https://api.osv.dev/v1/querybatch",
@@ -194,7 +211,10 @@ export async function enrichDependencies(
           cveIds: [...new Set(known.flatMap(cveIdsOf))],
           ...(known.length ? { fixAvailable: known.every(hasFix) } : {}),
         };
-        risk = raise(risk, worst);
+        // A development dependency is not shipped: its known vulnerabilities
+        // are not a production risk (observation). Malicious-package signals
+        // below still count — install scripts run on CI and dev machines.
+        risk = raise(risk, dep.dev ? "medium" : worst);
         trust -= worst === "critical" ? 50 : worst === "high" ? 35 : 20;
         reasons.push(
           `${ids.length} vulnérabilité(s) connue(s) pour ${dep.name}@${versions[i] ?? dep.version} : ${ids
@@ -206,13 +226,16 @@ export async function enrichDependencies(
       // ── Registry metadata ──
       const registry = await registryFacts(fetchImpl, dep);
       if (registry.missing) {
+        // Unknown to the registry: probably a name invented by an AI agent,
+        // which an attacker could publish. Not proven malicious — a human
+        // checks it before anyone installs it.
         return {
           ...dep,
-          trustScore: Math.min(dep.trustScore, 40),
-          riskLevel: raise(risk, "high"),
+          trustScore: 0,
+          riskLevel: "high" as const,
           reason: [
             ...reasons,
-            `Ce paquet est introuvable sur ${REGISTRY_NAME[dep.ecosystem] ?? dep.ecosystem} : vérifiez son nom et sa disponibilité avant fusion. Cette absence ne prouve pas à elle seule une intention malveillante.`,
+            `Ce paquet n'existe pas sur ${REGISTRY_NAME[dep.ecosystem] ?? dep.ecosystem} : nom probablement inventé par l'IA (un attaquant peut le publier).`,
           ].join(" "),
         };
       }
@@ -243,6 +266,15 @@ export async function enrichDependencies(
         trust -= 15;
         risk = raise(risk, "medium");
         reasons.push(`Très peu utilisé (${registry.weeklyDownloads} téléchargements / semaine).`);
+      }
+      // Several critical signals together: a name imitating a popular
+      // package AND code run at install time, or AND a brand-new / barely
+      // used package. Each alone only warns; together they block.
+      const fresh = registry.created !== undefined && now.getTime() - registry.created.getTime() < 30 * DAY;
+      const unused = registry.weeklyDownloads !== undefined && registry.weeklyDownloads < 100;
+      if (dep.typosquatOf && (registry.installHooks.length > 0 || fresh || unused)) {
+        risk = "critical";
+        reasons.push(`Plusieurs signaux critiques réunis : imitation de "${dep.typosquatOf}" et paquet ${registry.installHooks.length ? "exécutant du code à l'installation" : fresh ? "publié très récemment" : "presque inutilisé"}.`);
       }
 
       trust = Math.max(0, Math.min(100, trust));

@@ -9,8 +9,11 @@ import { healthRoutes } from "./routes/health.js";
 import { authRoutes } from "./routes/auth.js";
 import { organizationRoutes } from "./routes/organizations.js";
 import { policyRoutes } from "./routes/policies.js";
+import { findingRoutes } from "./routes/findings.js";
+import { governanceRoutes } from "./routes/governance.js";
 import { pullRequestRoutes } from "./routes/pull-requests.js";
 import { integrationRoutes } from "./routes/integrations.js";
+import { settingsRoutes } from "./routes/settings.js";
 import { auditRoutes } from "./routes/audit.js";
 import { agentGuardRoutes } from "./routes/agent-guard.js";
 import { scimRoutes } from "./routes/scim.js";
@@ -19,7 +22,6 @@ import { webhookRoutes } from "./routes/webhooks.js";
 import { serverRoutes } from "./routes/servers.js";
 import { bruteForceRoutes } from "./routes/bruteforce.js";
 import { backupRoutes } from "./routes/backups.js";
-import { findingRoutes } from "./routes/findings.js";
 import { githubRoutes } from "./routes/github.js";
 import { privacyRoutes } from "./routes/privacy.js";
 import { cronRoutes } from "./routes/cron.js";
@@ -102,7 +104,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(async (instance) => {
     await authRoutes(instance, config);
   });
-  await app.register(organizationRoutes);
+  await app.register(async (instance) => organizationRoutes(instance, config));
   await app.register(policyRoutes);
   await app.register(async (instance) => {
     await pullRequestRoutes(instance, jobs);
@@ -116,6 +118,8 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(async (instance) => {
     await vulnerabilityRoutes(instance, config);
   });
+  await app.register(governanceRoutes);
+  await app.register(settingsRoutes);
   await app.register(privacyRoutes);
   await app.register(approvalRoutes);
   await app.register(async (instance) => {

@@ -1,47 +1,77 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { prisma } from "@codegate/db";
-import { findingsQuerySchema, updateFindingSchema } from "@codegate/shared";
+import {
+  findingFeedbackSchema,
+  findingsQuerySchema,
+  updateFindingSchema,
+  type FindingFeedbackInput,
+} from "@codegate/shared";
 import { recordAudit } from "../lib/audit.js";
-import { decide } from "../analysis/risk.js";
-import { findingFingerprint } from "../analysis/analyzer.js";
+import { applyRepositoryVerdict } from "../lib/verdicts.js";
+import { rescorePullRequest } from "../lib/rescore.js";
 import { revocationGuide } from "../analysis/revocation.js";
 
-/** Who may hide a finding: marking a false positive removes it from the score. */
-const TRIAGE_FP = new Set(["owner", "admin", "security_manager"]);
+/**
+ * Findings triage and the team's verdicts (cahier §13.1, §13.3, US02; anti-
+ * noise rules).
+ *
+ * A verdict is stored per repository and alert fingerprint (rule + file +
+ * flagged code, see analysis/fingerprint.ts), so it survives re-analysis and
+ * applies to the same alert in every PR of the repository:
+ *  - "false positive": a category and a reason are required; it lapses after
+ *    90 days by default (the alert then comes back for a fresh look);
+ *  - "accepted risk": a reason and an expiry date are required;
+ *  - "confirmed" (true positive): anyone in the team may say so.
+ * Dismissing or accepting an alert is a security decision: reviewers only,
+ * always audited.
+ */
 
-/** Recompute a PR's score/status from what is still open (after triage). */
-async function rescorePullRequest(pullRequestId: string) {
-  const [findings, secrets, dependencies] = await Promise.all([
-    prisma.finding.findMany({ where: { pullRequestId, status: { not: "false_positive" } } }),
-    prisma.secretFinding.findMany({ where: { pullRequestId, status: { notIn: ["false_positive", "resolved"] } } }),
-    prisma.dependency.findMany({ where: { pullRequestId } }),
-  ]);
-  const { riskScore, status } = decide({
-    findings: findings.map((f) => ({
-      type: f.type,
-      severity: f.severity,
-      title: f.title,
-      description: f.description,
-    })),
-    secrets: secrets.map((s) => ({
-      secretType: s.secretType,
-      location: s.location,
-      maskedPreview: s.maskedPreview,
-      severity: s.severity,
-    })),
-    dependencies: dependencies.map((d) => ({
-      ecosystem: d.ecosystem,
-      name: d.name,
-      version: d.version,
-      trustScore: d.trustScore ?? 0,
-      riskLevel: d.riskLevel,
-    })),
+const REVIEWERS = ["owner", "admin", "security_manager"] as const;
+const IS_REVIEWER = new Set<string>(REVIEWERS);
+
+async function findOwnedFinding(id: string, organizationId: string) {
+  return prisma.finding.findFirst({
+    where: { id, pullRequest: { repository: { organizationId } } },
+    select: {
+      id: true,
+      ruleId: true,
+      filePath: true,
+      status: true,
+      fingerprint: true,
+      pullRequestId: true,
+      pullRequest: { select: { repositoryId: true } },
+    },
   });
-  await prisma.pullRequest.update({ where: { id: pullRequestId }, data: { riskScore, status } });
-  return { riskScore, status };
+}
+type OwnedFinding = NonNullable<Awaited<ReturnType<typeof findOwnedFinding>>>;
+
+/**
+ * Store (or clear) the repository's verdict on this alert — see
+ * lib/verdicts.ts — and return this PR's new score.
+ */
+async function applyVerdict(finding: OwnedFinding & { fingerprint: string }, input: FindingFeedbackInput | null, userId: string) {
+  const { rescored, expiresAt } = await applyRepositoryVerdict(
+    {
+      repositoryId: finding.pullRequest.repositoryId,
+      fingerprint: finding.fingerprint,
+      ruleId: finding.ruleId,
+      filePath: finding.filePath,
+    },
+    input,
+    userId,
+  );
+  return { rescored: rescored.get(finding.pullRequestId) ?? null, expiresAt };
 }
 
-/** Findings triage (cahier §13.3, US02 "les faux positifs peuvent être marqués"). */
+/** Findings stored before fingerprints existed get one at the next analysis. */
+function needsFingerprint(finding: OwnedFinding, reply: FastifyReply) {
+  if (finding.fingerprint) return false;
+  void reply.code(409).send({ error: "rescan_required" });
+  return true;
+}
+
+const DISMISSING = new Set(["false_positive", "accepted_risk"]);
+
 export async function findingRoutes(app: FastifyInstance) {
   app.get("/api/v1/findings", { preHandler: [app.authenticate] }, async (req) => {
     const q = findingsQuerySchema.parse(req.query);
@@ -67,6 +97,9 @@ export async function findingRoutes(app: FastifyInstance) {
     return { findings };
   });
 
+  // Triage status of one finding. Dismissing it (false positive, accepted
+  // risk) or reopening a dismissed one is a verdict on the alert: reviewers
+  // only, with the same requirements as PUT …/feedback, applied repository-wide.
   app.patch(
     "/api/v1/findings/:id",
     {
@@ -78,55 +111,51 @@ export async function findingRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const { id } = req.params as { id: string };
       const body = updateFindingSchema.parse(req.body);
-      const finding = await prisma.finding.findFirst({
-        where: { id, pullRequest: { repository: { organizationId: req.principal.organizationId } } },
-        include: { pullRequest: { select: { id: true, repositoryId: true } } },
-      });
+      const finding = await findOwnedFinding(id, req.principal.organizationId);
       if (!finding) return reply.code(404).send({ error: "not_found" });
+      if (finding.status === "suppressed") return reply.code(409).send({ error: "covered_by_exception" });
 
-      const touchesFp = body.status === "false_positive" || finding.status === "false_positive";
-      if (touchesFp && !TRIAGE_FP.has(req.principal.role)) {
+      const touchesVerdict = DISMISSING.has(body.status) || DISMISSING.has(finding.status);
+      if (touchesVerdict && !IS_REVIEWER.has(req.principal.role)) {
         return reply.code(403).send({ error: "forbidden" });
       }
 
-      const repositoryId = finding.pullRequest.repositoryId;
-      const fingerprint = findingFingerprint({
-        title: finding.title,
-        ...(finding.ruleId ? { ruleId: finding.ruleId } : {}),
-        ...(finding.filePath ? { filePath: finding.filePath } : {}),
-      });
-
-      await prisma.finding.update({ where: { id }, data: { status: body.status } });
-      if (body.status === "false_positive") {
-        await prisma.findingSuppression.upsert({
-          where: { repositoryId_fingerprint: { repositoryId, fingerprint } },
-          create: {
-            repositoryId,
-            fingerprint,
-            reason: body.reason ?? null,
-            createdById: req.principal.userId,
-          },
-          update: { reason: body.reason ?? null },
-        });
-      } else if (finding.status === "false_positive") {
-        await prisma.findingSuppression.deleteMany({ where: { repositoryId, fingerprint } });
+      let rescored = null;
+      if (touchesVerdict) {
+        if (needsFingerprint(finding, reply)) return reply;
+        let verdict: FindingFeedbackInput | null = null;
+        if (DISMISSING.has(body.status)) {
+          const parsed = findingFeedbackSchema.safeParse({
+            verdict: body.status,
+            ...(body.reason ? { note: body.reason } : {}),
+            ...(body.category ? { category: body.category } : {}),
+            ...(body.expiresAt ? { expiresAt: body.expiresAt } : {}),
+          });
+          if (!parsed.success) return reply.code(400).send({ error: "validation_error", issues: parsed.error.issues });
+          verdict = parsed.data;
+        }
+        ({ rescored } = await applyVerdict({ ...finding, fingerprint: finding.fingerprint! }, verdict, req.principal.userId));
+        if (!DISMISSING.has(body.status) && body.status !== "open") {
+          await prisma.finding.update({ where: { id }, data: { status: body.status } });
+        }
+      } else {
+        await prisma.finding.update({ where: { id }, data: { status: body.status } });
+        // Keep this PR's Vulnerability Hub entry in step (verdicts are mirrored by applyRepositoryVerdict).
+        if (finding.fingerprint) {
+          await prisma.vulnerability.updateMany({
+            where: {
+              organizationId: req.principal.organizationId,
+              source: "pr",
+              scopeKey: finding.pullRequestId,
+              sourceRef: { path: ["findingFingerprint"], equals: finding.fingerprint },
+            },
+            data:
+              body.status === "resolved" ? { status: "fixed", resolvedAt: new Date() }
+              : body.status === "acknowledged" ? { status: "in_progress", resolvedAt: null }
+              : { status: "open", resolvedAt: null },
+          });
+        }
       }
-
-      const rescored = touchesFp ? await rescorePullRequest(finding.pullRequest.id) : null;
-      // Keep the Vulnerability Hub verdict in step with the PR triage.
-      await prisma.vulnerability.updateMany({
-        where: {
-          organizationId: req.principal.organizationId,
-          source: "pr",
-          scopeKey: finding.pullRequest.id,
-          sourceRef: { path: ["findingFingerprint"], equals: fingerprint },
-        },
-        data:
-          body.status === "false_positive" ? { status: "false_positive", statusReason: body.reason ?? null }
-          : body.status === "resolved" ? { status: "fixed", resolvedAt: new Date() }
-          : body.status === "acknowledged" ? { status: "in_progress" }
-          : { status: "open", resolvedAt: null },
-      });
 
       await recordAudit({
         organizationId: req.principal.organizationId,
@@ -140,10 +169,77 @@ export async function findingRoutes(app: FastifyInstance) {
           to: body.status,
           ruleId: finding.ruleId,
           ...(body.reason ? { reason: body.reason } : {}),
+          ...(body.category ? { category: body.category } : {}),
         },
       });
 
       return { finding: { id, status: body.status }, pullRequest: rescored };
+    },
+  );
+
+  // The team's verdict on an alert: false positive, accepted risk, or
+  // confirmed as real (true positive — any team member may say so).
+  app.put(
+    "/api/v1/findings/:id/feedback",
+    {
+      preHandler: [
+        app.authenticate,
+        app.requireRole("owner", "admin", "security_manager", "developer"),
+      ],
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const body = findingFeedbackSchema.parse(req.body);
+      if (body.verdict !== "confirmed" && !IS_REVIEWER.has(req.principal.role)) {
+        return reply.code(403).send({ error: "forbidden" });
+      }
+      const finding = await findOwnedFinding(id, req.principal.organizationId);
+      if (!finding) return reply.code(404).send({ error: "not_found" });
+      if (needsFingerprint(finding, reply)) return reply;
+
+      const { rescored, expiresAt } = await applyVerdict(
+        { ...finding, fingerprint: finding.fingerprint! },
+        body,
+        req.principal.userId,
+      );
+      await recordAudit({
+        organizationId: req.principal.organizationId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: "finding.feedback",
+        resourceType: "finding",
+        resourceId: finding.id,
+        metadata: {
+          verdict: body.verdict,
+          ruleId: finding.ruleId,
+          filePath: finding.filePath,
+          note: body.note ?? null,
+          category: body.category ?? null,
+          expiresAt: expiresAt?.toISOString() ?? null,
+        },
+      });
+      return { status: "recorded", verdict: body.verdict, expiresAt, pullRequest: rescored };
+    },
+  );
+
+  app.delete(
+    "/api/v1/findings/:id/feedback",
+    { preHandler: [app.authenticate, app.requireRole(...REVIEWERS)] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const finding = await findOwnedFinding(id, req.principal.organizationId);
+      if (!finding?.fingerprint) return reply.code(404).send({ error: "not_found" });
+      await applyVerdict({ ...finding, fingerprint: finding.fingerprint }, null, req.principal.userId);
+      await recordAudit({
+        organizationId: req.principal.organizationId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: "finding.feedback_cleared",
+        resourceType: "finding",
+        resourceId: finding.id,
+        metadata: { ruleId: finding.ruleId },
+      });
+      return reply.code(204).send();
     },
   );
 

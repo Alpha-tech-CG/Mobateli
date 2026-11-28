@@ -72,8 +72,12 @@ test("fingerprint: stable, and distinct per location / scope", () => {
 test("code analysis: findings, suppressions, secrets and risky dependencies", () => {
   const items = fromCodeAnalysis(
     {
-      findings: [{ type: "sast", severity: "high", title: "SQL", description: "d", filePath: "src/db.ts", line: 12, ruleId: "SQL_STRING_CONCAT" }],
-      suppressed: [{ type: "sast", severity: "medium", title: "Hash", description: "d", filePath: "src/h.ts", ruleId: "WEAK_HASH" }],
+      findings: [{ type: "sast", severity: "high", title: "SQL", description: "d", filePath: "src/db.ts", line: 12, ruleId: "SQL_STRING_CONCAT", fingerprint: "fp-sql" }],
+      suppressed: [
+        { type: "sast", severity: "medium", title: "Hash", description: "d", filePath: "src/h.ts", ruleId: "WEAK_HASH", fingerprint: "fp-hash" },
+        { type: "sast", severity: "high", title: "Eval", description: "d", filePath: "src/e.ts", ruleId: "DANGEROUS_EVAL", fingerprint: "fp-eval" },
+      ],
+      excepted: [{ type: "config", severity: "low", title: "Tag", description: "d", filePath: "Dockerfile", ruleId: "DOCKER_LATEST_TAG", fingerprint: "fp-tag" }],
       secrets: [{ secretType: "Stripe live key", location: ".env:3", maskedPreview: "sk_live_****", severity: "critical" }],
       dependencies: [
         { ecosystem: "npm", name: "left-pad", version: "1.0.0", trustScore: 90, riskLevel: "low" },
@@ -81,16 +85,19 @@ test("code analysis: findings, suppressions, secrets and risky dependencies", ()
       ],
     },
     { repositoryId: "r" },
+    (fp) => (fp === "fp-eval" ? "accepted_risk" : "false_positive"),
   );
-  assert.equal(items.length, 4, "low-risk dependency is not a vulnerability");
+  assert.equal(items.length, 6, "low-risk dependency is not a vulnerability");
 
   const sql = items.find((i) => i.ruleId === "SQL_STRING_CONCAT")!;
   assert.equal(sql.location, "src/db.ts", "file, not line");
   assert.equal(sql.cwe, "CWE-89");
   assert.equal(sql.evidence, "ligne 12");
-  assert.equal(sql.sourceRef.findingFingerprint, "SQL_STRING_CONCAT|src/db.ts");
+  assert.equal(sql.sourceRef.findingFingerprint, "fp-sql");
 
   assert.equal(items.find((i) => i.ruleId === "WEAK_HASH")!.initialStatus, "false_positive");
+  assert.equal(items.find((i) => i.ruleId === "DANGEROUS_EVAL")!.initialStatus, "accepted", "accepted risk verdict");
+  assert.equal(items.find((i) => i.ruleId === "DOCKER_LATEST_TAG")!.initialStatus, "accepted", "approved exception");
 
   const secret = items.find((i) => i.category === "secret")!;
   assert.equal(secret.evidence, "sk_live_****", "masked preview only");

@@ -4,6 +4,7 @@ import { recordAudit } from "./audit.js";
 import { notifySlack } from "./notify.js";
 import { ensureOrgAssets, syncBackupJob } from "./assets.js";
 import { purgeOrphanPullRequestScopes, refreshThreatIntel } from "./vuln-hub.js";
+import { remindExpiringExceptions } from "./exceptions.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -19,7 +20,7 @@ export interface MaintenanceSummary {
     throttles: number;
     deliveries: number;
   };
-  alerts: { missingBackups: number; silentAgents: number; overdueVulnerabilities: number };
+  alerts: { missingBackups: number; silentAgents: number; expiringExceptions: number; overdueVulnerabilities: number };
   hub: { newAssets: number; backupsRechecked: number; cves: number; rescored: number };
 }
 
@@ -145,6 +146,8 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
       url: `${config.WEB_ORIGIN.replace(/\/+$/, "")}/vulnerabilities?overdue=true`,
     });
   }
+  // Exceptions about to lapse: their owners renew them or let the alerts back.
+  const expiring = await remindExpiringExceptions(config.ENCRYPTION_KEY, now);
 
   return {
     hub: { newAssets, backupsRechecked: allJobs.length, cves: intel.cves, rescored: intel.rescored },
@@ -156,6 +159,6 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
       throttles: throttles.count,
       deliveries: deliveries.count,
     },
-    alerts: { missingBackups, silentAgents, overdueVulnerabilities },
+    alerts: { missingBackups, silentAgents, expiringExceptions: expiring.reminded, overdueVulnerabilities },
   };
 }
