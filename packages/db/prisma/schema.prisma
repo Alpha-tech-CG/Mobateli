@@ -1083,6 +1083,8 @@ enum VulnStatus {
   fixed
   accepted
   false_positive
+  /// A compensating control reduces the risk (WAF rule, network isolation…).
+  mitigated
 }
 
 /// One thing the organization exposes or depends on. Repositories, servers,
@@ -1175,53 +1177,66 @@ model AssetChange {
 /// Unified index of every module's findings: one row per distinct problem on
 /// an asset. The module tables stay the detailed proof (`sourceRef`).
 model Vulnerability {
-  id             String     @id @default(uuid()) @db.Uuid
-  organizationId String     @db.Uuid
-  assetId        String     @db.Uuid
+  id               String     @id @default(uuid()) @db.Uuid
+  organizationId   String     @db.Uuid
+  assetId          String     @db.Uuid
   /// sha256(asset, source, scope, rule, location) — the dedup key.
-  fingerprint    String
+  fingerprint      String
   /// pr | repo_scan | infra | backup
-  source         String
+  source           String
   /// Unit replaced as a whole by each analysis (a PR, a repository snapshot,
   /// a server report, a backup job): what it no longer reports is fixed.
-  scopeKey       String
-  category       String
-  ruleId         String
-  title          String
-  severity       Severity
-  cvss           Decimal?   @db.Decimal(3, 1)
-  cveIds         String[]   @default([])
-  cwe            String?
-  owaspRef       String?
-  epss           Decimal?   @db.Decimal(6, 5)
-  inKev          Boolean    @default(false)
-  fixAvailable   Boolean?
-  exposure       String?
-  priorityScore  Int
-  priorityDetail Json
-  location       String?
-  evidence       String?
-  remediation    String?
-  status         VulnStatus @default(open)
-  statusReason   String?
-  assigneeId     String?    @db.Uuid
-  team           String?
-  dueAt          DateTime?
-  slaAlertedAt   DateTime?
-  ticketProvider String?
-  ticketUrl      String?
+  scopeKey         String
+  category         String
+  ruleId           String
+  title            String
+  severity         Severity
+  cvss             Decimal?   @db.Decimal(3, 1)
+  cveIds           String[]   @default([])
+  cwe              String?
+  owaspRef         String?
+  epss             Decimal?   @db.Decimal(6, 5)
+  inKev            Boolean    @default(false)
+  fixAvailable     Boolean?
+  exposure         String?
+  priorityScore    Int
+  priorityDetail   Json
+  location         String?
+  evidence         String?
+  remediation      String?
+  status           VulnStatus @default(open)
+  statusReason     String?
+  /// How well the entry is proven, distinct from severity: verified | likely
+  /// | uncertain | information. Computed per source at each sync, unless a
+  /// person validated it (validatedAt).
+  assurance        String     @default("likely")
+  /// 0–100: quality of the proof, reproducibility, human validation.
+  confidence       Int        @default(50)
+  /// The factors behind `confidence`, each with its points.
+  confidenceDetail Json?
+  /// A person confirmed it (assurance verified) or sent it back for review.
+  validatedAt      DateTime?
+  validatedById    String?    @db.Uuid
+  validationNote   String?
+  assigneeId       String?    @db.Uuid
+  team             String?
+  dueAt            DateTime?
+  slaAlertedAt     DateTime?
+  ticketProvider   String?
+  ticketUrl        String?
   /// Remediation pull request opened by CodeGate after approval.
-  fixPrUrl       String?
-  sourceRef      Json
-  firstSeenAt    DateTime   @default(now())
-  lastSeenAt     DateTime   @default(now())
-  resolvedAt     DateTime?
+  fixPrUrl         String?
+  sourceRef        Json
+  firstSeenAt      DateTime   @default(now())
+  lastSeenAt       DateTime   @default(now())
+  resolvedAt       DateTime?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   asset        Asset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, fingerprint])
   @@index([organizationId, status, priorityScore])
+  @@index([organizationId, assurance])
   @@index([assetId, source, scopeKey])
   @@map("vulnerabilities")
 }

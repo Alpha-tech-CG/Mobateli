@@ -51,6 +51,8 @@ export async function importCloudReport(organizationId: string, report: CloudRep
       remediation: f.remediation,
       exposure: f.exposure,
       sourceRef: { provider: report.provider, account: report.accountUid, resource: uid, checkId: f.checkId },
+      // Read from the provider's own API by the cloud scanner.
+      proof: "observed" as const,
     }));
     const r = await syncVulnerabilities({ assetId: asset.id, source: "cloud", scopeKey: report.accountUid, items, now });
     created += r.created;

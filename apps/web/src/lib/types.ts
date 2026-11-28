@@ -607,7 +607,13 @@ export type AssetType =
   | "database"
   | "backup";
 export type AssetStatus = "active" | "inactive" | "deleted" | "quarantined";
-export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_positive";
+export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_positive" | "mitigated";
+/** How well a hub entry is proven (distinct from severity and priority). */
+export type VulnAssurance = "verified" | "likely" | "uncertain" | "information";
+export interface ConfidenceFactor {
+  factor: "base" | "evidence" | "location" | "reproducible" | "corroborated" | "version_only" | "no_evidence" | "human";
+  points: number;
+}
 export type VulnSource = "pr" | "repo_scan" | "infra" | "backup" | "web" | "cloud";
 
 export interface AssetVulnStats {
@@ -688,6 +694,13 @@ export interface Vulnerability {
   remediation: string | null;
   status: VulnStatus;
   statusReason: string | null;
+  assurance: VulnAssurance;
+  /** 0–100: quality of the proof. */
+  confidence: number;
+  confidenceDetail: ConfidenceFactor[] | null;
+  validatedAt: string | null;
+  validatedById: string | null;
+  validationNote: string | null;
   assigneeId: string | null;
   team: string | null;
   dueAt: string | null;
@@ -709,6 +722,9 @@ export interface VulnSummary {
   bySeverity: Record<Severity, number>;
   bySource: Partial<Record<VulnSource, number>>;
   byStatus: Partial<Record<VulnStatus, number>>;
+  byAssurance?: Partial<Record<VulnAssurance, number>>;
+  /** Open high/critical not verified. */
+  toConfirm?: number;
   overdue: number;
   slaCompliance: number | null;
   mttrCriticalDays: number | null;

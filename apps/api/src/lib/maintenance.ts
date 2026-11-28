@@ -135,7 +135,8 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
   // SLA: one alert per organization for vulnerabilities that just went overdue.
   let overdueVulnerabilities = 0;
   const overdue = await prisma.vulnerability.findMany({
-    where: { status: { in: ["open", "in_progress"] }, dueAt: { lt: now }, slaAlertedAt: null },
+    // Too weakly proven entries wait for a person before they page anyone.
+    where: { status: { in: ["open", "in_progress"] }, dueAt: { lt: now }, slaAlertedAt: null, assurance: { in: ["verified", "likely"] } },
     select: { id: true, organizationId: true, title: true, severity: true, priorityScore: true },
     orderBy: { priorityScore: "desc" },
   });

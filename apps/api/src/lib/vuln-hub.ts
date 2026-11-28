@@ -3,6 +3,7 @@ import type { Severity } from "@codegate/shared";
 import { computePriority } from "../analysis/priority.js";
 import { vulnFingerprint, type VulnInput, type VulnSource } from "../analysis/vuln-sources.js";
 import { combineSignals, refreshCveIntel, storedSignals } from "./threat-intel.js";
+import { vulnConfidence } from "../analysis/vuln-assurance.js";
 
 /**
  * Vulnerability Hub (extension plateforme §4.6): one index of every module's
@@ -107,7 +108,7 @@ export async function syncVulnerabilities(p: {
     slaFor(asset.organizationId),
     prisma.vulnerability.findMany({
       where: { assetId: asset.id, source: p.source, scopeKey: p.scopeKey },
-      select: { id: true, fingerprint: true, status: true },
+      select: { id: true, fingerprint: true, status: true, validatedAt: true },
     }),
   ]);
   const byFp = new Map(existing.map((v) => [v.fingerprint, v]));
@@ -140,11 +141,26 @@ export async function syncVulnerabilities(p: {
       sourceRef: item.sourceRef as Prisma.InputJsonValue,
       lastSeenAt: now,
     };
+    const proof = vulnConfidence({
+      severity: item.severity,
+      ...(item.assurance ? { assurance: item.assurance } : {}),
+      ...(item.proof ? { proof: item.proof } : {}),
+      evidence: item.evidence ?? null,
+      location: item.location ?? null,
+      reproducible: item.reproducible ?? false,
+      versionOnly: item.versionOnly ?? false,
+    });
+    const proofFacts = {
+      assurance: proof.assurance,
+      confidence: proof.confidence,
+      confidenceDetail: proof.factors as unknown as Prisma.InputJsonValue,
+    };
     const prev = byFp.get(fingerprint);
     if (!prev) {
       result.created++;
       creates.push({
         ...facts,
+        ...proofFacts,
         organizationId: asset.organizationId,
         assetId: asset.id,
         fingerprint,
@@ -158,7 +174,8 @@ export async function syncVulnerabilities(p: {
       });
       continue;
     }
-    const data: Prisma.VulnerabilityUpdateInput = { ...facts };
+    // A person's validation stands while the entry keeps its identity.
+    const data: Prisma.VulnerabilityUpdateInput = { ...facts, ...(prev.validatedAt ? {} : proofFacts) };
     if (prev.status === "fixed") {
       // Regression: it is back after being fixed.
       result.reopened++;

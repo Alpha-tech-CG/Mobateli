@@ -3,6 +3,7 @@ import { prisma, type Prisma } from "@codegate/db";
 import { evaluateWeb, SENSITIVE_PATHS, webScore, type ExposedPath, type HttpObservation, type TlsObservation, type WebFinding, type WebObservations } from "../analysis/web.js";
 import { analyzeOpenApi, OpenApiError, parseOpenApi } from "../analysis/openapi.js";
 import type { VulnInput } from "../analysis/vuln-sources.js";
+import type { ProofKind } from "../analysis/vuln-assurance.js";
 import { assertPublicOrigin, TargetRejected } from "./bruteforce-runner.js";
 import { recordAudit } from "./audit.js";
 import { upsertAsset } from "./assets.js";
@@ -270,6 +271,23 @@ export async function fetchOpenApi(origin: string, path: string, budget: Budget)
   return text.slice(0, 2_000_000);
 }
 
+/**
+ * How a Web Shield finding was established. Headers, cookies and TLS are read
+ * in the site's own answer; an exposed file is reproduced (its content matches
+ * the expected signature); an open redirect is followed to the test host. A
+ * reflected marker or an SQL error message is a strong sign, not an exploit;
+ * an OpenAPI finding is what the document declares, not what the API does.
+ * ZAP alerts keep ZAP's own confidence.
+ */
+export function webProof(f: WebFinding & { confidence?: string }): ProofKind {
+  if (f.confidence) {
+    return f.confidence === "confirmed" || f.confidence === "high" ? "reproduced" : f.confidence === "medium" ? "indicated" : "inferred";
+  }
+  if (f.checkId === "web.sensitive_file" || f.checkId === "DAST_OPEN_REDIRECT") return "reproduced";
+  if (f.category === "dast" || f.category === "api") return "indicated";
+  return "observed";
+}
+
 export function webVulnItems(findings: WebFinding[], targetId: string, scanId: string): VulnInput[] {
   return findings
     .filter((f) => f.severity !== "info")
@@ -285,6 +303,9 @@ export function webVulnItems(findings: WebFinding[], targetId: string, scanId: s
       remediation: f.recommendation,
       exposure: "public" as const,
       sourceRef: { scanTargetId: targetId, webScanId: scanId, checkId: f.checkId },
+      proof: webProof(f),
+      // Every web probe is a plain GET anyone can send again.
+      reproducible: f.category !== "api",
     }));
 }
 

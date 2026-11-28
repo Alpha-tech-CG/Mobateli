@@ -7,6 +7,7 @@ import {
   FINDING_STATUSES,
   ASSET_TYPES,
   ASSET_STATUSES,
+  VULN_ASSURANCES,
   VULN_STATUSES,
   VULN_SOURCES,
   API_KEY_SCOPES,
@@ -584,6 +585,8 @@ export const vulnerabilitiesQuerySchema = z.object({
   status: z.union([z.enum(VULN_STATUSES), z.enum(["active", "all"])]).default("active"),
   severity: z.enum(SEVERITIES).optional(),
   source: z.enum(VULN_SOURCES).optional(),
+  /** Proof level, or "to_confirm" = high/critical not verified. */
+  assurance: z.union([z.enum(VULN_ASSURANCES), z.literal("to_confirm")]).optional(),
   assetId: z.string().uuid().optional(),
   assigneeId: z.union([z.string().uuid(), z.literal("me"), z.literal("none")]).optional(),
   team: team.optional(),
@@ -597,7 +600,7 @@ export type VulnerabilitiesQuery = z.infer<typeof vulnerabilitiesQuerySchema>;
 export const updateVulnerabilitySchema = z
   .object({
     status: z.enum(VULN_STATUSES),
-    /** Required for accepted / false_positive — kept in the audit trail. */
+    /** Required for accepted / false_positive / mitigated — kept in the audit trail. */
     reason: z.string().trim().min(3).max(500),
     /** Code alerts: why it is a false positive (same categories as the findings triage). */
     category: z.enum(FALSE_POSITIVE_CATEGORIES_HUB),
@@ -610,6 +613,18 @@ export const updateVulnerabilitySchema = z
   .partial()
   .refine((v) => Object.keys(v).length > 0, { message: "empty_update" });
 export type UpdateVulnerabilityInput = z.infer<typeof updateVulnerabilitySchema>;
+
+/**
+ * A person's validation of a hub entry: `confirmed` (reproduced and checked:
+ * proof level verified, confidence 100) or `needs_review` (not enough proof:
+ * uncertain). The decision stands over later analyses; the note says how it
+ * was checked.
+ */
+export const validateVulnerabilitySchema = z.object({
+  decision: z.enum(["confirmed", "needs_review"]),
+  note: z.string().trim().min(3).max(500),
+});
+export type ValidateVulnerabilityInput = z.infer<typeof validateVulnerabilitySchema>;
 
 export const bulkVulnerabilitySchema = z.object({
   ids: z.array(z.string().uuid()).min(1).max(200),

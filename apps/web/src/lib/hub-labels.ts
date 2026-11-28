@@ -1,4 +1,4 @@
-import type { AssetType, VulnSource, VulnStatus } from "./types";
+import type { AssetType, ConfidenceFactor, VulnAssurance, VulnSource, VulnStatus } from "./types";
 
 export const ASSET_TYPE_LABEL: Record<AssetType, string> = {
   repository: "Dépôt",
@@ -19,6 +19,33 @@ export const VULN_STATUS_LABEL: Record<VulnStatus, string> = {
   fixed: "Corrigé",
   accepted: "Risque accepté",
   false_positive: "Faux positif",
+  mitigated: "Atténué",
+};
+
+/** Validation status shown for a proof level. */
+export const ASSURANCE_LABEL: Record<VulnAssurance, string> = {
+  verified: "Confirmée",
+  likely: "Probable",
+  uncertain: "À vérifier",
+  information: "Information",
+};
+
+export const ASSURANCE_HINT: Record<VulnAssurance, string> = {
+  verified: "Observée directement, reproduite ou validée par une personne.",
+  likely: "Forte probabilité, une vérification manuelle reste conseillée.",
+  uncertain: "Un indice sans preuve suffisante : à vérifier avant d'agir.",
+  information: "Bonne pratique, sans risque direct.",
+};
+
+export const CONFIDENCE_FACTOR_LABEL: Record<ConfidenceFactor["factor"], string> = {
+  base: "Niveau de preuve du module",
+  evidence: "Constat conservé",
+  no_evidence: "Aucun constat conservé",
+  location: "Emplacement précis",
+  reproducible: "Vérifiable par une commande ou une requête",
+  corroborated: "Confirmée par un second moteur",
+  version_only: "Repose seulement sur une version annoncée",
+  human: "Validée par une personne",
 };
 
 export const VULN_SOURCE_LABEL: Record<VulnSource, string> = {

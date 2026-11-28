@@ -6,8 +6,8 @@ import { Download, Search, X } from "lucide-react";
 import { api, ApiError, apiDownload, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, KpiCard, SeverityBadge, SEVERITY_LABEL, PageHeader, btn, Notice, Th, EmptyState } from "@/components/ui";
-import type { MemberRow, Severity, SlaPolicy, Vulnerability, VulnStatus, VulnSummary } from "@/lib/types";
-import { formatDate, isOverdue, VULN_SOURCE_LABEL, VULN_STATUS_LABEL } from "@/lib/hub-labels";
+import type { MemberRow, Severity, SlaPolicy, Vulnerability, VulnAssurance, VulnStatus, VulnSummary } from "@/lib/types";
+import { ASSURANCE_HINT, ASSURANCE_LABEL, CONFIDENCE_FACTOR_LABEL, formatDate, isOverdue, VULN_SOURCE_LABEL, VULN_STATUS_LABEL } from "@/lib/hub-labels";
 
 const ERRORS: Record<string, string> = {
   forbidden: "Votre rôle ne permet pas cette action.",
@@ -41,6 +41,13 @@ const STATUS_STYLE: Record<VulnStatus, string> = {
   fixed: "bg-success/15 text-success",
   accepted: "bg-warning/15 text-warning",
   false_positive: "bg-muted text-muted-foreground",
+  mitigated: "bg-secondary/15 text-secondary",
+};
+const ASSURANCE_STYLE: Record<VulnAssurance, string> = {
+  verified: "border-success/40 text-success",
+  likely: "border-warning/40 text-warning",
+  uncertain: "border-border text-muted-foreground",
+  information: "border-border text-muted-foreground",
 };
 const FP_CATEGORIES: { value: string; label: string }[] = [
   { value: "wrong_context", label: "Contexte mal compris" },
@@ -58,16 +65,20 @@ interface Filters {
   source: string;
   assigneeId: string;
   overdue: boolean;
+  /** Proof level, or "to_confirm" (high/critical not verified). */
+  assurance: string;
   q: string;
 }
-const DEFAULT_FILTERS: Filters = { status: "active", severity: "", source: "", assigneeId: "", overdue: false, q: "" };
+const DEFAULT_FILTERS: Filters = { status: "active", severity: "", source: "", assigneeId: "", overdue: false, assurance: "", q: "" };
 
 /** Quick views shown as tabs above the list. */
-const VIEWS: { key: string; label: string; status: string; overdue: boolean }[] = [
+const VIEWS: { key: string; label: string; status: string; overdue: boolean; assurance?: string }[] = [
   { key: "active", label: "À traiter", status: "active", overdue: false },
+  { key: "to_confirm", label: "À confirmer", status: "active", overdue: false, assurance: "to_confirm" },
   { key: "overdue", label: "Hors délai", status: "active", overdue: true },
   { key: "fixed", label: "Corrigées", status: "fixed", overdue: false },
   { key: "accepted", label: "Risques acceptés", status: "accepted", overdue: false },
+  { key: "mitigated", label: "Atténuées", status: "mitigated", overdue: false },
   { key: "false_positive", label: "Faux positifs", status: "false_positive", overdue: false },
   { key: "all", label: "Toutes", status: "all", overdue: false },
 ];
@@ -117,6 +128,7 @@ function Hub() {
     if (filters.source) p.set("source", filters.source);
     if (filters.assigneeId) p.set("assigneeId", filters.assigneeId);
     if (filters.overdue) p.set("overdue", "true");
+    if (filters.assurance) p.set("assurance", filters.assurance);
     if (filters.q) p.set("q", filters.q);
     return p.toString();
   }, [filters]);
@@ -149,8 +161,9 @@ function Hub() {
   }, [search]);
 
   const memberName = (id: string | null) => (id ? (members.find((m) => m.id === id)?.name ?? "—") : "Non assigné");
-  const view = VIEWS.find((v) => v.status === filters.status && v.overdue === filters.overdue)?.key ?? "";
-  const refined = Boolean(filters.severity || filters.source || filters.assigneeId || filters.q);
+  const toConfirmView = filters.assurance === "to_confirm" ? "to_confirm" : "";
+  const view = VIEWS.find((v) => v.status === filters.status && v.overdue === filters.overdue && (v.assurance ?? "") === toConfirmView)?.key ?? "";
+  const refined = Boolean(filters.severity || filters.source || filters.assigneeId || filters.q || (filters.assurance && !toConfirmView));
   // With the detail column open, the list is narrower: secondary columns appear later.
   const assetCol = selected ? "hidden 2xl:table-cell" : "hidden lg:table-cell";
   const ownerCol = selected ? "hidden" : "hidden xl:table-cell";
@@ -220,7 +233,15 @@ function Hub() {
               key={v.key}
               role="tab"
               aria-selected={view === v.key}
-              onClick={() => setFilters({ ...filters, status: v.status, overdue: v.overdue })}
+              onClick={() =>
+                setFilters({
+                  ...filters,
+                  status: v.status,
+                  overdue: v.overdue,
+                  // Leaving the "to confirm" view drops its filter; a chosen proof level stays.
+                  assurance: v.assurance ?? (toConfirmView ? "" : filters.assurance),
+                })
+              }
               className={`-mb-px shrink-0 border-b-2 px-3 py-2 text-sm transition-colors ${
                 view === v.key
                   ? "border-primary font-medium text-foreground"
@@ -228,6 +249,9 @@ function Hub() {
               }`}
             >
               {v.label}
+              {v.key === "to_confirm" && summary?.toConfirm ? (
+                <span className="ml-1.5 rounded-full bg-warning/15 px-1.5 text-xs font-semibold text-warning">{summary.toConfirm}</span>
+              ) : null}
               {v.key === "overdue" && summary?.overdue ? (
                 <span className="ml-1.5 rounded-full bg-destructive/15 px-1.5 text-xs font-semibold text-destructive">{summary.overdue}</span>
               ) : null}
@@ -254,6 +278,12 @@ function Hub() {
             <option value="">Toutes origines</option>
             {Object.entries(VULN_SOURCE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </Select>
+          {!toConfirmView ? (
+            <Select label="Preuve" value={filters.assurance} onChange={(assurance) => setFilters({ ...filters, assurance })}>
+              <option value="">Toutes preuves</option>
+              {(Object.keys(ASSURANCE_LABEL) as VulnAssurance[]).map((a) => <option key={a} value={a}>{ASSURANCE_LABEL[a]}</option>)}
+            </Select>
+          ) : null}
           <Select label="Responsable" value={filters.assigneeId} onChange={(assigneeId) => setFilters({ ...filters, assigneeId })}>
             <option value="">Tous responsables</option>
             <option value="me">Moi</option>
@@ -264,7 +294,7 @@ function Hub() {
             <button
               onClick={() => {
                 setSearch("");
-                setFilters({ ...filters, severity: "", source: "", assigneeId: "", q: "" });
+                setFilters({ ...filters, severity: "", source: "", assigneeId: "", q: "", assurance: toConfirmView });
               }}
               className={btn("ghost", "sm")}
             >
@@ -321,6 +351,7 @@ function Hub() {
                           <p className="line-clamp-2 font-medium leading-snug">{v.title}</p>
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                             <SeverityBadge severity={v.severity} />
+                            <ProofBadge assurance={v.assurance} confidence={v.confidence} />
                             {v.inKev ? (
                               <span
                                 title="Exploitée activement (catalogue CISA KEV)"
@@ -456,6 +487,17 @@ function StatusBadge({ status }: { status: VulnStatus }) {
   );
 }
 
+function ProofBadge({ assurance, confidence }: { assurance: VulnAssurance; confidence: number }) {
+  return (
+    <span
+      title={`${ASSURANCE_HINT[assurance]} Confiance ${confidence}/100.`}
+      className={`inline-flex whitespace-nowrap rounded border px-1.5 text-[10px] font-semibold ${ASSURANCE_STYLE[assurance]}`}
+    >
+      {ASSURANCE_LABEL[assurance]} · {confidence}
+    </span>
+  );
+}
+
 function priorityTone(score: number) {
   return score >= 80
     ? "bg-destructive text-white"
@@ -503,6 +545,24 @@ function Detail({
   const [until, setUntil] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [proofNote, setProofNote] = useState("");
+
+  async function validate(decision: "confirmed" | "needs_review") {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ vulnerability: Vulnerability }>(`/api/v1/vulnerabilities/${v.id}/validation`, {
+        method: "POST",
+        body: JSON.stringify({ decision, note: proofNote.trim() }),
+      });
+      setProofNote("");
+      onChanged(r.vulnerability);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function patch(body: Record<string, unknown>) {
     setBusy(true);
@@ -545,6 +605,7 @@ function Detail({
           <div className="flex flex-wrap items-center gap-2">
             <SeverityBadge severity={v.severity} />
             <StatusBadge status={v.status} />
+            <ProofBadge assurance={v.assurance} confidence={v.confidence} />
             {v.inKev ? <span className="rounded bg-destructive/15 px-1.5 text-[10px] font-semibold text-destructive">KEV</span> : null}
           </div>
           <h2 className="mt-2 break-words font-semibold leading-snug">{v.title}</h2>
@@ -574,6 +635,13 @@ function Detail({
         </div>
       </div>
 
+      {(v.severity === "high" || v.severity === "critical") && v.assurance !== "verified" && active ? (
+        <Notice tone="warning">
+          Sévérité {SEVERITY_LABEL[v.severity].toLowerCase()} sans preuve vérifiée : à reproduire avant de la traiter comme certaine.
+          {v.assurance === "uncertain" ? " Elle ne déclenche pas d'alerte de délai tant qu'elle n'est pas confirmée." : ""}
+        </Notice>
+      ) : null}
+
       {v.remediation ? (
         <div className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">
           <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-primary">Comment corriger</p>
@@ -601,6 +669,48 @@ function Detail({
           </ul>
         </Section>
       ) : null}
+
+      <Section title={`Preuve · ${v.confidence}/100`}>
+        <p className="text-sm">
+          <span className="font-medium">{ASSURANCE_LABEL[v.assurance]}</span>
+          <span className="text-muted-foreground"> — {ASSURANCE_HINT[v.assurance]}</span>
+        </p>
+        {v.confidenceDetail?.length ? (
+          <ul className="space-y-1 text-sm">
+            {v.confidenceDetail.map((f) => (
+              <li key={f.factor} className="flex justify-between gap-3">
+                <span>{CONFIDENCE_FACTOR_LABEL[f.factor]}</span>
+                <span className={`font-mono text-xs ${f.points < 0 ? "text-destructive" : ""}`}>{f.points > 0 ? `+${f.points}` : f.points}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {v.validatedAt ? (
+          <p className="text-xs text-muted-foreground">
+            Décision humaine du {formatDate(v.validatedAt)}
+            {v.validatedById ? ` par ${members.find((m) => m.id === v.validatedById)?.name ?? "un membre"}` : ""}
+            {v.validationNote ? ` : « ${v.validationNote} »` : ""}. Elle reste valable aux prochaines analyses.
+          </p>
+        ) : null}
+        {canTriage && active ? (
+          <div className="space-y-2">
+            <input
+              className={`${inputClass} w-full`}
+              placeholder="Comment vous l'avez vérifiée (requête rejouée, commande…)"
+              value={proofNote}
+              onChange={(e) => setProofNote(e.target.value)}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Action disabled={busy || proofNote.trim().length < 3 || v.confidence === 100} onClick={() => void validate("confirmed")}>
+                Confirmer (reproduite)
+              </Action>
+              <Action disabled={busy || proofNote.trim().length < 3 || v.assurance === "uncertain"} onClick={() => void validate("needs_review")}>
+                Preuve insuffisante
+              </Action>
+            </div>
+          </div>
+        ) : null}
+      </Section>
 
       <Section title="Détails">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
@@ -700,6 +810,9 @@ function Detail({
               onClick={() => void patch({ status: "false_positive", reason: reason.trim(), ...(onCode ? { category } : {}) })}
             >
               Faux positif
+            </Action>
+            <Action disabled={busy || reason.trim().length < 5} onClick={() => void patch({ status: "mitigated", reason: reason.trim() })}>
+              Atténuée (mesure compensatoire)
             </Action>
           </div>
           <p className="text-xs text-muted-foreground">
