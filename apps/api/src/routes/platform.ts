@@ -60,6 +60,8 @@ export async function platformRoutes(app: FastifyInstance, config: AppConfig) {
           metadata: "read",
           pull_requests: "write",
           checks: "write",
+          // Remediation tickets from the Vulnerability Hub (GitHub Issues).
+          issues: "write",
         },
         default_events: ["pull_request"],
       };

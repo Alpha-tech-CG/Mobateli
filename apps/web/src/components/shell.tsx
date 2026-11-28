@@ -19,11 +19,16 @@ import {
   ScanSearch,
   Users,
   LogOut,
+  Bug,
+  Boxes,
+  KeySquare,
 } from "lucide-react";
 import { clearToken, getSession, getToken } from "@/lib/api";
 
 const NAV = [
   { href: "/dashboard", label: "Vue d'ensemble", icon: LayoutDashboard },
+  { href: "/vulnerabilities", label: "Vulnérabilités", icon: Bug },
+  { href: "/assets", label: "Actifs", icon: Boxes },
   { href: "/pull-requests", label: "Pull requests", icon: GitPullRequest },
   { href: "/scans", label: "Analyser un dépôt", icon: ScanSearch },
   { href: "/policies", label: "Politiques", icon: ScrollText },
@@ -36,6 +41,7 @@ const NAV = [
   { href: "/integrations", label: "Intégrations", icon: Plug },
   { href: "/audit", label: "Audit", icon: FileClock },
   { href: "/members", label: "Membres", icon: Users },
+  { href: "/settings/api-keys", label: "Clés d'API", icon: KeySquare },
   { href: "/settings/security", label: "Sécurité du compte", icon: ShieldCheck },
 ];
 

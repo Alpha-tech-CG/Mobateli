@@ -34,6 +34,12 @@ export interface DependencyResult {
   trustScore: number; // 0..100 (higher = more trustworthy)
   riskLevel: DependencyRisk;
   reason?: string;
+  /** OSV advisory ids (GHSA, PYSEC, CVE…) affecting this version. */
+  advisories?: string[];
+  /** CVE ids among them — keys for EPSS / CISA KEV. */
+  cveIds?: string[];
+  /** Every known advisory has a fixed version. */
+  fixAvailable?: boolean;
 }
 
 /** Aggregate output of the analysis pipeline. */

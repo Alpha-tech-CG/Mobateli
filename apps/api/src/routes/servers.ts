@@ -6,6 +6,9 @@ import type { AppConfig } from "../config.js";
 import { recordAudit } from "../lib/audit.js";
 import { notifySlack } from "../lib/notify.js";
 import { evaluateInfra, type InfraResult } from "../analysis/infra.js";
+import { fromInfra } from "../analysis/vuln-sources.js";
+import { syncServerChildren, syncServerFromStore } from "../lib/assets.js";
+import { syncSafely, syncVulnerabilities } from "../lib/vuln-hub.js";
 
 const TOKEN_PREFIX = "cg_srv_";
 
@@ -270,6 +273,7 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
           expiresAt: body.expiresAt ?? null,
         },
       });
+      await syncSafely(req.log, () => syncServerFromStore(id));
       return { score: await rescore(id) };
     },
   );
@@ -295,6 +299,7 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
         resourceId: id,
         metadata: { checkId },
       });
+      await syncSafely(req.log, () => syncServerFromStore(id));
       return { score: await rescore(id) };
     },
   );
@@ -362,6 +367,8 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
         id: true,
         name: true,
         organizationId: true,
+        environment: true,
+        provider: true,
         securityScore: true,
         lastReportAt: true,
         rescanRequestedAt: true,
@@ -424,6 +431,21 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
         },
       }),
     ]);
+
+    // Asset Inventory + Vulnerability Hub (extension plateforme §4.1, §4.6).
+    await syncSafely(req.log, async () => {
+      const asset = await syncServerChildren(
+        { ...server, hostname: report.hostname, os: report.os },
+        report,
+        !server.lastReportAt,
+      );
+      await syncVulnerabilities({
+        assetId: asset.id,
+        source: "infra",
+        scopeKey: server.id,
+        items: fromInfra(result.findings, accepted, { serverId: server.id }),
+      });
+    });
 
     const critical = open.filter((f) => f.severity === "critical");
     await recordAudit({

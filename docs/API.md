@@ -208,6 +208,40 @@ Contrôles : exécution reçue, fraîcheur (> 1,5 × fréquence ⇒ sauvegarde m
 
 Le dossier de preuves (`/api/v1/audit/export`) inclut désormais l'infrastructure (scores et points ouverts par serveur), les politiques et tests anti brute force, et l'état des sauvegardes (score de récupération, contrôles en échec). L'agent Infra v1.2 audite aussi le TLS des écoutes locales (443/8443/9443) : protocole, TLS 1.0/1.1 acceptés, expiration et auto-signature du certificat.
 
+## Inventaire d'actifs & Vulnerability Hub (extension plateforme §4.1, §4.6)
+
+Chaque dépôt, serveur (et ses conteneurs / services en écoute), cible web vérifiée et job de sauvegarde a un **actif**, créé automatiquement. Chaque module (PR, analyse de dépôt, rapport d'agent, sauvegarde) envoie au hub l'ensemble de ses constats pour son périmètre : ce qui n'est plus remonté passe `fixed`, ce qui revient après correction est rouvert. Une PR fermée ou fusionnée (webhooks GitHub `closed`, GitLab `close`/`merge`) sort du hub : l'analyse du dépôt prend le relais.
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/assets` | tous | Inventaire (`type`, `status`, `team`, `q`) avec compteurs de vulnérabilités ouvertes ; crée au passage les actifs manquants |
+| GET | `/api/v1/assets/:id` | tous | Actif, composants, relations, historique, vulnérabilités ouvertes (enfants inclus) |
+| PATCH | `/api/v1/assets/:id` | owner/admin/security_manager | Criticité (1–5), environnement, exposition, propriétaire, équipe, étiquettes, données sensibles, statut → historique, priorités recalculées, responsable / équipe propagés aux vulnérabilités non réassignées |
+| POST | `/api/v1/assets` | gestion | Déclare un actif (domaine, URL, API, base, ressource cloud…) |
+| POST | `/api/v1/assets/import` | gestion | `{ csv }` — en-tête `type,name,environment,criticality,team,owner_email,tags,internet_facing,sensitive_data`, séparateur `,` ou `;`, étiquettes séparées par `|`, 1 000 lignes max |
+| DELETE | `/api/v1/assets/:id` | gestion | Actifs déclarés uniquement (`409 asset_managed_by_module` sinon) |
+| GET | `/api/v1/vulnerabilities` | tous | Triées par priorité ; filtres `status` (`active` par défaut, `all`, ou un statut), `severity`, `source` (`pr`/`repo_scan`/`infra`/`backup`), `assetId`, `assigneeId` (`me`/`none`/uuid), `team`, `overdue`, `q`, `limit`, `offset` |
+| GET | `/api/v1/vulnerabilities/summary` | tous | Score global 0–100, ouvertes par sévérité / origine, hors délai, respect des SLA (90 j), délai moyen de correction des critiques, actifs critiques exposés |
+| GET | `/api/v1/vulnerabilities/:id` | tous | Détail, dont `priorityDetail` (facteurs et points du score) |
+| PATCH | `/api/v1/vulnerabilities/:id` | owner/admin/security_manager/developer | `status`, `reason`, `assigneeId`, `team`, `dueAt`. `accepted` / `false_positive` : triage uniquement, justification obligatoire. Faux positif sur du code ⇒ suppression mémorisée ; risque accepté sur un serveur ⇒ acceptation Infra Shield. Un développeur ne peut s'assigner que lui-même |
+| POST | `/api/v1/vulnerabilities/bulk` | triage | `{ ids[], status?, assigneeId?, team? }` (200 max) |
+| POST | `/api/v1/vulnerabilities/:id/ticket` | owner/admin/security_manager/developer | `{ provider: linear | jira | github }` → ticket créé, lien enregistré, statut `in_progress`. GitHub Issues : dépôts GitHub uniquement, permission App `issues: write` |
+| GET/PUT | `/api/v1/sla-policy` | tous / owner-admin | Délais en jours par sévérité (défaut 7 / 30 / 90 / 180) ; un PUT recalcule toutes les échéances ouvertes |
+
+**Priorité (0–100)** : base = sévérité (critique 70, haute 50, moyenne 30, basse 12) ou CVSS × 7 ; + 20 si la CVE est au catalogue CISA KEV ; + 3 / 7 / 12 selon l'EPSS (≥ 1 % / 10 % / 50 %) ; ± exposition (+ 10 Internet, − 5 interne) ; ± criticité de l'actif (+ 10 … − 10) ; + 5 données sensibles ; + 3 correctif disponible. EPSS (FIRST) et KEV (CISA) sont rafraîchis chaque jour par la maintenance ; seuls des identifiants CVE sont envoyés à ces services.
+
+**Maintenance quotidienne** : crée les actifs manquants, réévalue les sauvegardes (fraîcheur), rafraîchit EPSS / KEV et rescore, puis envoie une alerte Slack par organisation pour les vulnérabilités dont l'échéance vient d'être dépassée (une fois, réarmée à la réouverture ou au changement d'échéance).
+
+## Clés d'API (extension plateforme §8.2)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/api-keys` | owner/admin | Clés de l'organisation (préfixe, droits, expiration, dernier usage, révocation) |
+| POST | `/api/v1/api-keys` | owner/admin (pas avec une clé) | `{ name, scope: read | write, expiresInDays (défaut 90, null = jamais) }` → la clé `cgk_…` n'est renvoyée qu'une fois ; seul son SHA-256 est stocké |
+| DELETE | `/api/v1/api-keys/:id` | owner/admin | Révocation immédiate |
+
+Utilisation : `Authorization: Bearer cgk_…`. Une clé `read` agit comme `viewer`, une clé `write` comme `security_manager` ; aucune n'est owner/admin (pas de gestion des membres, connecteurs ou clés). Clé inconnue, expirée ou révoquée ⇒ `401 invalid_api_key`.
+
 ## Webhooks
 
 | Méthode | Route | Signature | Description |
@@ -220,4 +254,4 @@ Les deux webhooks vérifient la signature, sont **idempotents** (le verrou de li
 
 ## Événements d'audit (actions)
 
-`org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `member.invited`, `policy.created`, `pr.opened`, `pr.analyzed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `audit.exported`, `server.connected`/`_token_rotated`/`_removed`/`_scanned`, `auth.lockout`, `bruteforce.policy_saved`/`target_added`/`target_verified`/`test_run`, `finding.<statut>`, `integration.github_connected`/`_disconnected`, `security.prompt_injection_detected`, `platform.github_app_created`, `approval.requested`/`approved`/`denied`, `member.role_changed`/`deactivated`/`reactivated`, `secret.revoked`, `integration.gitlab_api_configured`, `org.data_exported`, `user.erased`, `backup.missing`, `server.agent_silent`, `remediation.done`/`canceled`, `integration.linear_webhook_configured`, `backup.job_created`/`_removed`/`token_rotated`/`run_reported`/`integrity_ok`/`integrity_mismatch`/`restore_success`/`restore_failed`.
+`org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `member.invited`, `policy.created`, `pr.opened`, `pr.analyzed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `audit.exported`, `server.connected`/`_token_rotated`/`_removed`/`_scanned`, `auth.lockout`, `bruteforce.policy_saved`/`target_added`/`target_verified`/`test_run`, `finding.<statut>`, `integration.github_connected`/`_disconnected`, `security.prompt_injection_detected`, `platform.github_app_created`, `approval.requested`/`approved`/`denied`, `member.role_changed`/`deactivated`/`reactivated`, `secret.revoked`, `integration.gitlab_api_configured`, `org.data_exported`, `user.erased`, `backup.missing`, `server.agent_silent`, `remediation.done`/`canceled`, `integration.linear_webhook_configured`, `backup.job_created`/`_removed`/`token_rotated`/`run_reported`/`integrity_ok`/`integrity_mismatch`/`restore_success`/`restore_failed`, `asset.created`/`updated`/`imported`/`deleted`, `vulnerability.updated`/`bulk_updated`/`sla_breached`, `sla.updated`, `api_key.created`/`revoked`.

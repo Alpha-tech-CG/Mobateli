@@ -11,6 +11,8 @@ import type { AppConfig } from "../config.js";
 import { recordAudit } from "../lib/audit.js";
 import { notifySlack } from "../lib/notify.js";
 import { evaluateBackup, type BackupEvaluation } from "../analysis/backup.js";
+import { syncBackupJob } from "../lib/assets.js";
+import { syncSafely } from "../lib/vuln-hub.js";
 
 const TOKEN_PREFIX = "cg_bkp_";
 const MANAGE = ["owner", "admin", "security_manager"] as const;
@@ -262,6 +264,7 @@ export async function backupRoutes(app: FastifyInstance, config: AppConfig) {
     if (body.status === "failed") {
       await alert(job.organizationId, job.name, "Échec de sauvegarde", "La dernière exécution a échoué.");
     }
+    await syncSafely(req.log, () => syncBackupJob(job.id));
     return reply.code(202).send({ runId: run.id, score: evaluation.score, status: evaluation.status });
   });
 
@@ -298,6 +301,7 @@ export async function backupRoutes(app: FastifyInstance, config: AppConfig) {
         "Une copie stockée ne correspond à aucune empreinte enregistrée (corruption ou modification).",
       );
     }
+    await syncSafely(req.log, () => syncBackupJob(job.id));
     return { integrityOk: match !== null, runId: target.id };
   });
 
@@ -333,6 +337,7 @@ export async function backupRoutes(app: FastifyInstance, config: AppConfig) {
         `Le test de restauration a échoué${body.detail ? ` : ${body.detail}` : ""}.`,
       );
     }
+    await syncSafely(req.log, () => syncBackupJob(job.id));
     return reply.code(201).send({ restoreTestId: test.id });
   });
 }

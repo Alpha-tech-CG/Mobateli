@@ -113,6 +113,20 @@ export async function findingRoutes(app: FastifyInstance) {
       }
 
       const rescored = touchesFp ? await rescorePullRequest(finding.pullRequest.id) : null;
+      // Keep the Vulnerability Hub verdict in step with the PR triage.
+      await prisma.vulnerability.updateMany({
+        where: {
+          organizationId: req.principal.organizationId,
+          source: "pr",
+          scopeKey: finding.pullRequest.id,
+          sourceRef: { path: ["findingFingerprint"], equals: fingerprint },
+        },
+        data:
+          body.status === "false_positive" ? { status: "false_positive", statusReason: body.reason ?? null }
+          : body.status === "resolved" ? { status: "fixed", resolvedAt: new Date() }
+          : body.status === "acknowledged" ? { status: "in_progress" }
+          : { status: "open", resolvedAt: null },
+      });
 
       await recordAudit({
         organizationId: req.principal.organizationId,

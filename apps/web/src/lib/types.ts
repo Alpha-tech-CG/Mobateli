@@ -442,3 +442,140 @@ export interface ScanDetail extends ScanRow {
     suppressed: number;
   } | null;
 }
+
+// ─── Asset Inventory & Vulnerability Hub (extension plateforme §4.1, §4.6) ──
+
+export type AssetType =
+  | "repository"
+  | "server"
+  | "container"
+  | "service"
+  | "domain"
+  | "url"
+  | "api"
+  | "cloud_resource"
+  | "database"
+  | "backup";
+export type AssetStatus = "active" | "inactive" | "deleted" | "quarantined";
+export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_positive";
+export type VulnSource = "pr" | "repo_scan" | "infra" | "backup";
+
+export interface AssetVulnStats {
+  open: number;
+  critical: number;
+  high: number;
+  maxPriority: number;
+}
+
+export interface Asset {
+  id: string;
+  type: AssetType;
+  name: string;
+  externalKey: string;
+  environment: string | null;
+  criticality: number;
+  sensitiveData: boolean;
+  internetFacing: boolean | null;
+  ownerUserId: string | null;
+  team: string | null;
+  tags: string[];
+  status: AssetStatus;
+  attributes: Record<string, unknown> | null;
+  parentId: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  vulnerabilities?: AssetVulnStats;
+}
+
+export interface AssetChange {
+  id: string;
+  field: string;
+  before: unknown;
+  after: unknown;
+  source: string;
+  createdAt: string;
+}
+
+export interface AssetRef {
+  id: string;
+  name: string;
+  type: AssetType;
+}
+
+export interface AssetDetail extends Asset {
+  parent: AssetRef | null;
+  children: Asset[];
+  changes: AssetChange[];
+  relationsFrom: { id: string; kind: string; to: AssetRef }[];
+  relationsTo: { id: string; kind: string; from: AssetRef }[];
+}
+
+export interface PriorityFactor {
+  factor: string;
+  label: string;
+  points: number;
+}
+
+export interface Vulnerability {
+  id: string;
+  assetId: string;
+  source: VulnSource;
+  category: string;
+  ruleId: string;
+  title: string;
+  severity: Severity;
+  cveIds: string[];
+  cwe: string | null;
+  owaspRef: string | null;
+  epss: string | null;
+  inKev: boolean;
+  fixAvailable: boolean | null;
+  exposure: string | null;
+  priorityScore: number;
+  priorityDetail: PriorityFactor[];
+  location: string | null;
+  evidence: string | null;
+  remediation: string | null;
+  status: VulnStatus;
+  statusReason: string | null;
+  assigneeId: string | null;
+  team: string | null;
+  dueAt: string | null;
+  ticketProvider: string | null;
+  ticketUrl: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  resolvedAt: string | null;
+  asset: AssetRef;
+}
+
+export interface VulnSummary {
+  score: number;
+  assets: number;
+  exposedCriticalAssets: number;
+  open: number;
+  bySeverity: Record<Severity, number>;
+  bySource: Partial<Record<VulnSource, number>>;
+  byStatus: Partial<Record<VulnStatus, number>>;
+  overdue: number;
+  slaCompliance: number | null;
+  mttrCriticalDays: number | null;
+}
+
+export interface SlaPolicy {
+  criticalDays: number;
+  highDays: number;
+  mediumDays: number;
+  lowDays: number;
+}
+
+export interface ApiKeyRow {
+  id: string;
+  name: string;
+  prefix: string;
+  scope: "read" | "write";
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}

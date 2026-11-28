@@ -18,6 +18,9 @@ import { notifySlack } from "../lib/notify.js";
 import { fetchMrDiff, gitlabForOrg, setCommitStatus, upsertMrNote } from "../lib/gitlab.js";
 import type { PrAnalysisJob } from "../queues/pr-analysis.js";
 import type { AppConfig } from "../config.js";
+import { repositoryAsset } from "../lib/assets.js";
+import { syncSafely, syncVulnerabilities } from "../lib/vuln-hub.js";
+import { fromCodeAnalysis } from "../analysis/vuln-sources.js";
 
 /**
  * Analyse one pull request: fetch the PR diff, run the deterministic analysis
@@ -123,6 +126,17 @@ export async function processPrAnalysis(config: AppConfig, data: PrAnalysisJob):
       }),
     ]),
   );
+
+  // Vulnerability Hub (extension plateforme §4.6): index this PR's findings.
+  await syncSafely(undefined, async () => {
+    const asset = await repositoryAsset(pr.repository);
+    await syncVulnerabilities({
+      assetId: asset.id,
+      source: "pr",
+      scopeKey: pr.id,
+      items: fromCodeAnalysis(result, { pullRequestId: pr.id, repositoryId: pr.repository.id, number: pr.number }),
+    });
+  });
 
   await recordAudit({
     organizationId: pr.repository.organizationId,

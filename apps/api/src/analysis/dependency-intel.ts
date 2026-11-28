@@ -26,7 +26,18 @@ export function baseVersion(spec: string): string | null {
 interface OsvVuln {
   id: string;
   summary?: string;
+  aliases?: string[];
   database_specific?: { severity?: string };
+  affected?: { ranges?: { events?: { fixed?: string }[] }[] }[];
+}
+
+/** CVE ids of an advisory (its own id or its aliases), for EPSS / KEV. */
+function cveIdsOf(v: OsvVuln): string[] {
+  return [v.id, ...(v.aliases ?? [])].filter((id) => /^CVE-\d{4}-\d{4,}$/.test(id));
+}
+
+function hasFix(v: OsvVuln): boolean {
+  return (v.affected ?? []).some((a) => (a.ranges ?? []).some((r) => (r.events ?? []).some((e) => !!e.fixed)));
 }
 
 function osvSeverity(v: OsvVuln): DependencyRisk {
@@ -162,7 +173,8 @@ export async function enrichDependencies(
   );
 
   const enriched = await Promise.all(
-    npm.map(async (dep, i) => {
+    npm.map(async (input, i) => {
+      let dep: DependencyResult = input;
       const reasons: string[] = dep.reason ? [dep.reason] : [];
       let trust = dep.trustScore;
       let risk = dep.riskLevel;
@@ -175,6 +187,13 @@ export async function enrichDependencies(
         );
         let worst: DependencyRisk = "medium";
         for (const d of details) if (d.body) worst = raise(worst, osvSeverity(d.body));
+        const known = details.flatMap((d) => (d.body ? [d.body] : []));
+        dep = {
+          ...dep,
+          advisories: ids,
+          cveIds: [...new Set(known.flatMap(cveIdsOf))],
+          ...(known.length ? { fixAvailable: known.every(hasFix) } : {}),
+        };
         risk = raise(risk, worst);
         trust -= worst === "critical" ? 50 : worst === "high" ? 35 : 20;
         reasons.push(

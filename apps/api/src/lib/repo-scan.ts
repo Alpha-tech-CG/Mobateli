@@ -8,6 +8,9 @@ import { notifySlack } from "./notify.js";
 import { getInstallationOctokit } from "./github.js";
 import { gitlabForOrg } from "./gitlab.js";
 import { extractTarGz } from "./repo-archive.js";
+import { repositoryAsset } from "./assets.js";
+import { syncSafely, syncVulnerabilities } from "./vuln-hub.js";
+import { fromCodeAnalysis } from "../analysis/vuln-sources.js";
 
 /**
  * Analysis of a repository's existing code (default branch), on demand or
@@ -142,6 +145,19 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
         } as unknown as Prisma.InputJsonValue,
         finishedAt: new Date(),
       },
+    });
+    // Vulnerability Hub: the snapshot is the repository's full state.
+    await syncSafely(undefined, async () => {
+      const asset = await repositoryAsset(repo);
+      await syncVulnerabilities({
+        assetId: asset.id,
+        source: "repo_scan",
+        scopeKey: repo.id,
+        items: fromCodeAnalysis(
+          { findings: base.findings, suppressed: base.suppressed, secrets: base.secrets, dependencies },
+          { repositoryId: repo.id, scanId },
+        ),
+      });
     });
     await recordAudit({
       organizationId: repo.organizationId,

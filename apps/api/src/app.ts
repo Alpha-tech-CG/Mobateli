@@ -27,6 +27,9 @@ import { approvalRoutes } from "./routes/approvals.js";
 import { platformRoutes } from "./routes/platform.js";
 import { scanRoutes } from "./routes/scans.js";
 import { prImportRoutes } from "./routes/pr-import.js";
+import { assetRoutes } from "./routes/assets.js";
+import { vulnerabilityRoutes } from "./routes/vulnerabilities.js";
+import { apiKeyRoutes } from "./routes/api-keys.js";
 import { getRedis } from "./lib/redis.js";
 import { createJobs } from "./lib/jobs.js";
 
@@ -108,6 +111,11 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     await integrationRoutes(instance, config);
   });
   await app.register(findingRoutes);
+  await app.register(assetRoutes);
+  await app.register(apiKeyRoutes);
+  await app.register(async (instance) => {
+    await vulnerabilityRoutes(instance, config);
+  });
   await app.register(privacyRoutes);
   await app.register(approvalRoutes);
   await app.register(async (instance) => {

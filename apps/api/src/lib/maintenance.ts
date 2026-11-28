@@ -2,6 +2,8 @@ import { prisma } from "@codegate/db";
 import type { AppConfig } from "../config.js";
 import { recordAudit } from "./audit.js";
 import { notifySlack } from "./notify.js";
+import { ensureOrgAssets, syncBackupJob } from "./assets.js";
+import { purgeOrphanPullRequestScopes, refreshThreatIntel } from "./vuln-hub.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -17,7 +19,8 @@ export interface MaintenanceSummary {
     throttles: number;
     deliveries: number;
   };
-  alerts: { missingBackups: number; silentAgents: number };
+  alerts: { missingBackups: number; silentAgents: number; overdueVulnerabilities: number };
+  hub: { newAssets: number; backupsRechecked: number; cves: number; rescored: number };
 }
 
 /**
@@ -99,7 +102,52 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
     });
   }
 
+  // ── Asset Inventory & Vulnerability Hub (extension plateforme §4.1, §4.6) ──
+  let newAssets = 0;
+  const orgs = await prisma.organization.findMany({ select: { id: true } });
+  // Best effort per item: the hub must never stop retention or the other alerts.
+  for (const org of orgs) newAssets += await ensureOrgAssets(org.id).catch(() => 0);
+
+  // Backup freshness is time-based: re-evaluate so a stopped job shows up.
+  const allJobs = await prisma.backupJob.findMany({ select: { id: true } });
+  for (const job of allJobs) await syncBackupJob(job.id, now).catch(() => undefined);
+
+  await purgeOrphanPullRequestScopes().catch(() => 0);
+  const intel = await refreshThreatIntel().catch(() => ({ cves: 0, rescored: 0 }));
+
+  // SLA: one alert per organization for vulnerabilities that just went overdue.
+  let overdueVulnerabilities = 0;
+  const overdue = await prisma.vulnerability.findMany({
+    where: { status: { in: ["open", "in_progress"] }, dueAt: { lt: now }, slaAlertedAt: null },
+    select: { id: true, organizationId: true, title: true, severity: true, priorityScore: true },
+    orderBy: { priorityScore: "desc" },
+  });
+  const byOrg = new Map<string, typeof overdue>();
+  for (const v of overdue) byOrg.set(v.organizationId, [...(byOrg.get(v.organizationId) ?? []), v]);
+  for (const [orgId, list] of byOrg) {
+    overdueVulnerabilities += list.length;
+    await prisma.vulnerability.updateMany({ where: { id: { in: list.map((v) => v.id) } }, data: { slaAlertedAt: now } });
+    await recordAudit({
+      organizationId: orgId,
+      actorType: "system",
+      action: "vulnerability.sla_breached",
+      resourceType: "vulnerability",
+      metadata: { count: list.length, ids: list.slice(0, 50).map((v) => v.id) },
+    });
+    await notifySlack(orgId, config.ENCRYPTION_KEY, {
+      title: "Délai de correction dépassé",
+      severity: list.some((v) => v.severity === "critical") ? "critical" : "warning",
+      repository: `${list.length} vulnérabilité(s)`,
+      detail: list
+        .slice(0, 5)
+        .map((v) => `${v.title} (${v.severity}, priorité ${v.priorityScore})`)
+        .join(" ; "),
+      url: `${config.WEB_ORIGIN.replace(/\/+$/, "")}/vulnerabilities?overdue=true`,
+    });
+  }
+
   return {
+    hub: { newAssets, backupsRechecked: allJobs.length, cves: intel.cves, rescored: intel.rescored },
     purged: {
       pullRequests: pullRequests.count,
       auditEvents: auditEvents.count,
@@ -108,6 +156,6 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
       throttles: throttles.count,
       deliveries: deliveries.count,
     },
-    alerts: { missingBackups, silentAgents },
+    alerts: { missingBackups, silentAgents, overdueVulnerabilities },
   };
 }

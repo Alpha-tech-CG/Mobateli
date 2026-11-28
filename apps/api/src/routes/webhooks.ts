@@ -14,6 +14,7 @@ import { recordAudit } from "../lib/audit.js";
 import { evaluateDeployGate } from "../analysis/deploy-gate.js";
 import { notifySlack } from "../lib/notify.js";
 import { requestApproval } from "../lib/approvals.js";
+import { closePullRequestScope, syncSafely } from "../lib/vuln-hub.js";
 
 /** Heuristic: was this PR likely opened by an AI coding agent? (cahier §5.1) */
 export function looksAiGenerated(authorLogin: string, title: string, body: string): boolean {
@@ -86,6 +87,19 @@ async function handlePullRequest(
   devAutoLink: boolean,
 ): Promise<void> {
   const action: string = payload.action;
+  if (action === "closed" && payload.repository?.id && payload.pull_request?.id) {
+    // Vulnerability Hub: a closed / merged PR stops carrying its own entries.
+    const repo = await prisma.repository.findUnique({
+      where: { provider_externalId: { provider: "github", externalId: String(payload.repository.id) } },
+      select: { id: true },
+    });
+    if (repo) {
+      await syncSafely(req.log, () =>
+        closePullRequestScope({ repositoryId: repo.id, externalId: String(payload.pull_request.id) }),
+      );
+    }
+    return;
+  }
   if (!["opened", "synchronize", "reopened"].includes(action)) return;
 
   const installationId: number | undefined = payload.installation?.id;
@@ -167,6 +181,16 @@ async function handleGitlabMergeRequest(
 ): Promise<void> {
   const attrs = payload.object_attributes ?? {};
   const action: string = attrs.action;
+  if ((action === "close" || action === "merge") && payload.project?.id && attrs.iid != null) {
+    const repo = await prisma.repository.findUnique({
+      where: { provider_externalId: { provider: "gitlab", externalId: String(payload.project.id) } },
+      select: { id: true },
+    });
+    if (repo) {
+      await syncSafely(undefined, () => closePullRequestScope({ repositoryId: repo.id, externalId: String(attrs.iid) }));
+    }
+    return;
+  }
   if (!["open", "reopen", "update"].includes(action)) return;
 
   const project = payload.project ?? {};

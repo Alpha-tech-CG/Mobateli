@@ -46,6 +46,29 @@ test("known critical vulnerability raises risk to critical", async () => {
   assert.match(out[0]!.reason!, /GHSA-p6mc-m468-83gw/);
 });
 
+test("OSV advisories carry their CVE aliases and whether a fix exists (Vulnerability Hub)", async () => {
+  const out = await enrichDependencies(
+    [dep("lodash", "^4.17.10")],
+    fakeFetch({
+      querybatch: () => json({ results: [{ vulns: [{ id: "GHSA-p6mc-m468-83gw" }] }] }),
+      "vulns/GHSA": () =>
+        json({
+          id: "GHSA-p6mc-m468-83gw",
+          aliases: ["CVE-2020-8203"],
+          database_specific: { severity: "HIGH" },
+          affected: [{ ranges: [{ events: [{ introduced: "0" }, { fixed: "4.17.19" }] }] }],
+        }),
+      "registry.npmjs.org/lodash": () =>
+        json({ time: { created: "2012-04-23T00:00:00Z" }, maintainers: [{}, {}], license: "MIT" }),
+      "last-week/lodash": () => json({ downloads: 50_000_000 }),
+    }),
+    now,
+  );
+  assert.deepEqual(out[0]!.advisories, ["GHSA-p6mc-m468-83gw"]);
+  assert.deepEqual(out[0]!.cveIds, ["CVE-2020-8203"]);
+  assert.equal(out[0]!.fixAvailable, true);
+});
+
 test("non-existent package is a warning, not proof of maliciousness", async () => {
   const out = await enrichDependencies(
     [dep("react-super-auth-helperz")],

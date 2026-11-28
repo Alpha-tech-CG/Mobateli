@@ -138,6 +138,10 @@ model Organization {
   backupJobs         BackupJob[]
   approvalRequests   ApprovalRequest[]
   auditReports       AuditReport[]
+  assets             Asset[]
+  vulnerabilities    Vulnerability[]
+  apiKeys            ApiKey[]
+  slaPolicy          SlaPolicy?
 
   @@map("organizations")
 }
@@ -185,6 +189,7 @@ model Repository {
   deployChecks  DeployCheck[]
   suppressions  FindingSuppression[]
   scans         RepositoryScan[]
+  asset         Asset?
 
   @@unique([provider, externalId])
   @@index([organizationId])
@@ -341,6 +346,7 @@ model Server {
   backupJobs   BackupJob[]
   acceptances  ServerRiskAcceptance[]
   scans        ServerScan[]
+  asset        Asset?
 
   @@index([organizationId])
   @@map("servers")
@@ -422,6 +428,7 @@ model BruteForceTarget {
 
   organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   tests        BruteForceTest[]
+  asset        Asset?
 
   @@unique([organizationId, origin])
   @@map("bruteforce_targets")
@@ -467,6 +474,7 @@ model BackupJob {
   server       Server?             @relation(fields: [serverId], references: [id], onDelete: SetNull)
   runs         BackupRun[]
   restoreTests BackupRestoreTest[]
+  asset        Asset?
 
   @@index([organizationId])
   @@map("backup_jobs")
@@ -854,4 +862,216 @@ model ServerScan {
 
   @@index([serverId, createdAt])
   @@map("server_scans")
+}
+
+// ─── Asset Inventory & Vulnerability Hub (extension plateforme §4.1, §4.6) ──
+
+enum AssetType {
+  repository
+  server
+  container
+  service
+  domain
+  url
+  api
+  cloud_resource
+  database
+  backup
+}
+
+enum AssetStatus {
+  active
+  inactive
+  deleted
+  quarantined
+}
+
+enum VulnStatus {
+  open
+  in_progress
+  fixed
+  accepted
+  false_positive
+}
+
+/// One thing the organization exposes or depends on. Repositories, servers,
+/// verified web targets and backup jobs each get one automatically; the agent
+/// reports add their containers and listening services as children.
+model Asset {
+  id                 String      @id @default(uuid()) @db.Uuid
+  organizationId     String      @db.Uuid
+  type               AssetType
+  name               String
+  /// Stable natural key: "repository:<id>", "server:<id>/container:<name>"…
+  externalKey        String
+  environment        String?
+  /// 1 = critique … 5 = faible.
+  criticality        Int         @default(3)
+  sensitiveData      Boolean     @default(false)
+  internetFacing     Boolean?
+  ownerUserId        String?     @db.Uuid
+  team               String?
+  tags               String[]    @default([])
+  status             AssetStatus @default(active)
+  /// Non-sensitive technical facts (IP, port, image, OS, provider…).
+  attributes         Json?
+  /// Set once a person edited the asset: automatic syncs then leave the
+  /// curated fields (criticality, environment, owner, team, tags) alone.
+  curatedAt          DateTime?
+  parentId           String?     @db.Uuid
+  repositoryId       String?     @unique @db.Uuid
+  serverId           String?     @unique @db.Uuid
+  bruteforceTargetId String?     @unique @db.Uuid
+  backupJobId        String?     @unique @db.Uuid
+  firstSeenAt        DateTime    @default(now())
+  lastSeenAt         DateTime    @default(now())
+
+  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parent           Asset?            @relation("AssetChildren", fields: [parentId], references: [id], onDelete: Cascade)
+  children         Asset[]           @relation("AssetChildren")
+  repository       Repository?       @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  server           Server?           @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  bruteforceTarget BruteForceTarget? @relation(fields: [bruteforceTargetId], references: [id], onDelete: Cascade)
+  backupJob        BackupJob?        @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
+  relationsFrom    AssetRelation[]   @relation("RelationFrom")
+  relationsTo      AssetRelation[]   @relation("RelationTo")
+  changes          AssetChange[]
+  vulnerabilities  Vulnerability[]
+
+  @@unique([organizationId, externalKey])
+  @@index([organizationId, type])
+  @@index([parentId])
+  @@map("assets")
+}
+
+model AssetRelation {
+  id        String   @id @default(uuid()) @db.Uuid
+  fromId    String   @db.Uuid
+  toId      String   @db.Uuid
+  /// deploys_to | hosts | uses | resolves_to | backs_up
+  kind      String
+  createdAt DateTime @default(now())
+
+  from Asset @relation("RelationFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  to   Asset @relation("RelationTo", fields: [toId], references: [id], onDelete: Cascade)
+
+  @@unique([fromId, toId, kind])
+  @@index([toId])
+  @@map("asset_relations")
+}
+
+/// History of an asset: a port opened, a container appeared, a person changed
+/// the criticality…
+model AssetChange {
+  id        String   @id @default(uuid()) @db.Uuid
+  assetId   String   @db.Uuid
+  field     String
+  before    Json?
+  after     Json?
+  /// agent | user | system | import
+  source    String
+  actorId   String?  @db.Uuid
+  createdAt DateTime @default(now())
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([assetId, createdAt])
+  @@map("asset_changes")
+}
+
+/// Unified index of every module's findings: one row per distinct problem on
+/// an asset. The module tables stay the detailed proof (`sourceRef`).
+model Vulnerability {
+  id             String     @id @default(uuid()) @db.Uuid
+  organizationId String     @db.Uuid
+  assetId        String     @db.Uuid
+  /// sha256(asset, source, scope, rule, location) — the dedup key.
+  fingerprint    String
+  /// pr | repo_scan | infra | backup
+  source         String
+  /// Unit replaced as a whole by each analysis (a PR, a repository snapshot,
+  /// a server report, a backup job): what it no longer reports is fixed.
+  scopeKey       String
+  category       String
+  ruleId         String
+  title          String
+  severity       Severity
+  cvss           Decimal?   @db.Decimal(3, 1)
+  cveIds         String[]   @default([])
+  cwe            String?
+  owaspRef       String?
+  epss           Decimal?   @db.Decimal(6, 5)
+  inKev          Boolean    @default(false)
+  fixAvailable   Boolean?
+  exposure       String?
+  priorityScore  Int
+  priorityDetail Json
+  location       String?
+  evidence       String?
+  remediation    String?
+  status         VulnStatus @default(open)
+  statusReason   String?
+  assigneeId     String?    @db.Uuid
+  team           String?
+  dueAt          DateTime?
+  slaAlertedAt   DateTime?
+  ticketProvider String?
+  ticketUrl      String?
+  sourceRef      Json
+  firstSeenAt    DateTime   @default(now())
+  lastSeenAt     DateTime   @default(now())
+  resolvedAt     DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  asset        Asset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, fingerprint])
+  @@index([organizationId, status, priorityScore])
+  @@index([assetId, source, scopeKey])
+  @@map("vulnerabilities")
+}
+
+/// Remediation deadlines per severity (days), one row per organization.
+model SlaPolicy {
+  organizationId String   @id @db.Uuid
+  criticalDays   Int      @default(7)
+  highDays       Int      @default(30)
+  mediumDays     Int      @default(90)
+  lowDays        Int      @default(180)
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("sla_policies")
+}
+
+/// Exploitation signals per CVE: FIRST EPSS and CISA KEV, refreshed daily.
+model CveIntel {
+  cveId     String   @id
+  epss      Decimal? @db.Decimal(6, 5)
+  inKev     Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@map("cve_intel")
+}
+
+/// Organization API key (extension §8.2). Only the SHA-256 is stored; the key
+/// is shown once. `read` keys act as viewer, `write` keys as security_manager.
+model ApiKey {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  name           String
+  prefix         String
+  keyHash        String    @unique
+  scope          String
+  createdById    String?   @db.Uuid
+  expiresAt      DateTime?
+  lastUsedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("api_keys")
 }

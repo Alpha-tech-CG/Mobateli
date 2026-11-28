@@ -5,6 +5,11 @@ import {
   AGENT_PERMISSIONS,
   AGENT_DECISIONS,
   FINDING_STATUSES,
+  ASSET_TYPES,
+  ASSET_STATUSES,
+  VULN_STATUSES,
+  VULN_SOURCES,
+  API_KEY_SCOPES,
 } from "./enums.js";
 
 /**
@@ -458,3 +463,107 @@ export const paginationSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 export type PaginationInput = z.infer<typeof paginationSchema>;
+
+// ─── Asset Inventory & Vulnerability Hub (extension plateforme §4.1, §4.6) ──
+
+/** Types a person can declare by hand; the others come from the modules. */
+export const MANUAL_ASSET_TYPES = ["domain", "url", "api", "cloud_resource", "database", "server", "service"] as const;
+
+const team = z.string().trim().min(1).max(100);
+const tag = z.string().trim().min(1).max(40).regex(/^[\p{L}\p{N}_:.-]+$/u);
+
+export const assetsQuerySchema = z.object({
+  type: z.enum(ASSET_TYPES).optional(),
+  status: z.enum(ASSET_STATUSES).optional(),
+  team: team.optional(),
+  q: z.string().trim().max(100).optional(),
+});
+
+export const updateAssetSchema = z
+  .object({
+    name: z.string().trim().min(1).max(255),
+    environment: z.enum(["production", "staging", "development"]).nullable(),
+    criticality: z.number().int().min(1).max(5),
+    sensitiveData: z.boolean(),
+    internetFacing: z.boolean().nullable(),
+    ownerUserId: z.string().uuid().nullable(),
+    team: team.nullable(),
+    tags: z.array(tag).max(30),
+    status: z.enum(ASSET_STATUSES),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: "empty_update" });
+export type UpdateAssetInput = z.infer<typeof updateAssetSchema>;
+
+export const createAssetSchema = z.object({
+  type: z.enum(MANUAL_ASSET_TYPES),
+  name: z.string().trim().min(1).max(255),
+  environment: z.enum(["production", "staging", "development"]).nullable().default(null),
+  criticality: z.number().int().min(1).max(5).default(3),
+  sensitiveData: z.boolean().default(false),
+  internetFacing: z.boolean().nullable().default(null),
+  team: team.nullable().default(null),
+  ownerEmail: z.string().email().max(255).nullable().default(null),
+  tags: z.array(tag).max(30).default([]),
+});
+export type CreateAssetInput = z.infer<typeof createAssetSchema>;
+
+export const importAssetsSchema = z.object({
+  /** CSV with a header: type,name,environment,criticality,team,owner_email,tags,internet_facing,sensitive_data */
+  csv: z.string().min(1).max(1_000_000),
+});
+
+export const vulnerabilitiesQuerySchema = z.object({
+  /** "active" = open + in_progress (default), "all" = every status. */
+  status: z.union([z.enum(VULN_STATUSES), z.enum(["active", "all"])]).default("active"),
+  severity: z.enum(SEVERITIES).optional(),
+  source: z.enum(VULN_SOURCES).optional(),
+  assetId: z.string().uuid().optional(),
+  assigneeId: z.union([z.string().uuid(), z.literal("me"), z.literal("none")]).optional(),
+  team: team.optional(),
+  overdue: z.enum(["true", "false"]).optional(),
+  q: z.string().trim().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
+});
+export type VulnerabilitiesQuery = z.infer<typeof vulnerabilitiesQuerySchema>;
+
+export const updateVulnerabilitySchema = z
+  .object({
+    status: z.enum(VULN_STATUSES),
+    /** Required for accepted / false_positive — kept in the audit trail. */
+    reason: z.string().trim().min(3).max(500),
+    assigneeId: z.string().uuid().nullable(),
+    team: team.nullable(),
+    dueAt: z.string().datetime().nullable(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: "empty_update" });
+export type UpdateVulnerabilityInput = z.infer<typeof updateVulnerabilitySchema>;
+
+export const bulkVulnerabilitySchema = z.object({
+  ids: z.array(z.string().uuid()).min(1).max(200),
+  status: z.enum(["open", "in_progress", "fixed"]).optional(),
+  assigneeId: z.string().uuid().nullable().optional(),
+  team: team.nullable().optional(),
+});
+
+export const vulnerabilityTicketSchema = z.object({
+  provider: z.enum(["linear", "jira", "github"]),
+});
+
+export const slaPolicySchema = z.object({
+  criticalDays: z.number().int().min(1).max(365),
+  highDays: z.number().int().min(1).max(365),
+  mediumDays: z.number().int().min(1).max(730),
+  lowDays: z.number().int().min(1).max(730),
+});
+export type SlaPolicyInput = z.infer<typeof slaPolicySchema>;
+
+export const createApiKeySchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  scope: z.enum(API_KEY_SCOPES),
+  /** null = never expires (discouraged; shown as such in the dashboard). */
+  expiresInDays: z.number().int().min(1).max(730).nullable().default(90),
+});
+export type CreateApiKeyInput = z.infer<typeof createApiKeySchema>;

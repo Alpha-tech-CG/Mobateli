@@ -1,0 +1,314 @@
+import type { FastifyInstance } from "fastify";
+import { prisma, type Prisma } from "@codegate/db";
+import {
+  bulkVulnerabilitySchema,
+  slaPolicySchema,
+  updateVulnerabilitySchema,
+  vulnerabilitiesQuerySchema,
+  vulnerabilityTicketSchema,
+  type Role,
+  type UpdateVulnerabilityInput,
+} from "@codegate/shared";
+import type { AppConfig } from "../config.js";
+import { recordAudit } from "../lib/audit.js";
+import { ensureOrgAssets } from "../lib/assets.js";
+import { DEFAULT_SLA, dueDate, slaFor } from "../lib/vuln-hub.js";
+import { createVulnerabilityTicket, TicketError } from "../lib/vuln-tickets.js";
+import { organizationScore } from "../analysis/priority.js";
+
+/** Vulnerability Hub (extension plateforme §4.6). */
+
+const TRIAGE: ReadonlySet<Role> = new Set(["owner", "admin", "security_manager"]);
+const WORK: Role[] = ["owner", "admin", "security_manager", "developer"];
+const ACTIVE = ["open", "in_progress"] as const;
+const DAY = 86_400_000;
+
+type Vuln = Prisma.VulnerabilityGetPayload<{ include: { asset: { select: { id: true; name: true; type: true; repositoryId: true; serverId: true } } } }>;
+
+/**
+ * Apply a change to one vulnerability, with the module side effects that keep
+ * verdicts consistent: a false positive on code becomes a suppression (so the
+ * next analysis does not raise it again), an accepted infra risk becomes a
+ * server risk acceptance (so the server score reflects it).
+ */
+async function applyChange(
+  v: Vuln,
+  body: UpdateVulnerabilityInput,
+  actor: { userId: string; role: Role; organizationId: string },
+): Promise<{ error?: string; data?: Prisma.VulnerabilityUpdateInput }> {
+  const data: Prisma.VulnerabilityUpdateInput = {};
+  const verdict = body.status === "accepted" || body.status === "false_positive";
+  const undoVerdict = v.status === "accepted" || v.status === "false_positive";
+
+  if (body.status !== undefined && body.status !== v.status) {
+    if ((verdict || undoVerdict) && !TRIAGE.has(actor.role)) return { error: "forbidden" };
+    if (verdict && !body.reason) return { error: "reason_required" };
+    data.status = body.status;
+    data.statusReason = body.reason ?? null;
+    data.resolvedAt = body.status === "fixed" ? new Date() : null;
+    if (body.status === "open" || body.status === "in_progress") data.slaAlertedAt = null;
+
+    const ref = v.sourceRef as Record<string, unknown>;
+    // Code: false positive ⇄ suppression.
+    if ((v.source === "pr" || v.source === "repo_scan") && typeof ref.findingFingerprint === "string" && typeof ref.repositoryId === "string") {
+      const where = { repositoryId: ref.repositoryId, fingerprint: ref.findingFingerprint };
+      if (body.status === "false_positive") {
+        await prisma.findingSuppression.upsert({
+          where: { repositoryId_fingerprint: where },
+          create: { ...where, reason: body.reason ?? null, createdById: actor.userId },
+          update: { reason: body.reason ?? null },
+        });
+      } else if (v.status === "false_positive") {
+        await prisma.findingSuppression.deleteMany({ where });
+      }
+    }
+    // Infra: accepted ⇄ server risk acceptance.
+    if (v.source === "infra" && typeof ref.serverId === "string" && typeof ref.checkId === "string") {
+      const key = { serverId: ref.serverId, checkId: ref.checkId };
+      if (body.status === "accepted") {
+        await prisma.serverRiskAcceptance.upsert({
+          where: { serverId_checkId: key },
+          create: { ...key, kind: "accepted", justification: body.reason!, acceptedById: actor.userId },
+          update: { kind: "accepted", justification: body.reason!, acceptedById: actor.userId },
+        });
+      } else if (v.status === "accepted") {
+        await prisma.serverRiskAcceptance.deleteMany({ where: key });
+      }
+    }
+  }
+
+  if (body.assigneeId !== undefined) {
+    // A developer may take a vulnerability, not hand it to someone else.
+    if (!TRIAGE.has(actor.role) && body.assigneeId !== actor.userId && body.assigneeId !== null) return { error: "forbidden" };
+    if (body.assigneeId) {
+      const member = await prisma.user.findFirst({ where: { id: body.assigneeId, organizationId: actor.organizationId, active: true }, select: { id: true } });
+      if (!member) return { error: "assignee_not_member" };
+    }
+    data.assigneeId = body.assigneeId;
+  }
+  if (body.team !== undefined) data.team = body.team;
+  if (body.dueAt !== undefined) {
+    if (!TRIAGE.has(actor.role)) return { error: "forbidden" };
+    data.dueAt = body.dueAt ? new Date(body.dueAt) : null;
+    data.slaAlertedAt = null;
+  }
+  return { data };
+}
+
+export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfig) {
+  const include = { asset: { select: { id: true, name: true, type: true, repositoryId: true, serverId: true } } } as const;
+
+  app.get("/api/v1/vulnerabilities", { preHandler: [app.authenticate] }, async (req) => {
+    const orgId = req.principal.organizationId;
+    const q = vulnerabilitiesQuerySchema.parse(req.query);
+    await ensureOrgAssets(orgId);
+    const where: Prisma.VulnerabilityWhereInput = {
+      organizationId: orgId,
+      ...(q.status === "active" ? { status: { in: [...ACTIVE] } } : q.status === "all" ? {} : { status: q.status }),
+      ...(q.severity ? { severity: q.severity } : {}),
+      ...(q.source ? { source: q.source } : {}),
+      ...(q.assetId ? { OR: [{ assetId: q.assetId }, { asset: { parentId: q.assetId } }] } : {}),
+      ...(q.assigneeId === "me" ? { assigneeId: req.principal.userId } : q.assigneeId === "none" ? { assigneeId: null } : q.assigneeId ? { assigneeId: q.assigneeId } : {}),
+      ...(q.team ? { team: q.team } : {}),
+      ...(q.overdue === "true" ? { dueAt: { lt: new Date() }, status: { in: [...ACTIVE] } } : {}),
+      ...(q.q ? { title: { contains: q.q, mode: "insensitive" as const } } : {}),
+    };
+    const [total, vulnerabilities] = await Promise.all([
+      prisma.vulnerability.count({ where }),
+      prisma.vulnerability.findMany({
+        where,
+        include,
+        orderBy: [{ priorityScore: "desc" }, { firstSeenAt: "asc" }],
+        take: q.limit,
+        skip: q.offset,
+      }),
+    ]);
+    return { total, vulnerabilities };
+  });
+
+  app.get("/api/v1/vulnerabilities/summary", { preHandler: [app.authenticate] }, async (req) => {
+    const orgId = req.principal.organizationId;
+    await ensureOrgAssets(orgId);
+    const now = new Date();
+    const since = new Date(now.getTime() - 90 * DAY);
+    const [open, byStatus, closed, assets, exposedCritical] = await Promise.all([
+      prisma.vulnerability.findMany({
+        where: { organizationId: orgId, status: { in: [...ACTIVE] } },
+        select: { severity: true, priorityScore: true, dueAt: true, assetId: true, source: true },
+      }),
+      prisma.vulnerability.groupBy({ by: ["status"], where: { organizationId: orgId }, _count: { _all: true } }),
+      prisma.vulnerability.findMany({
+        where: { organizationId: orgId, status: "fixed", resolvedAt: { gte: since }, dueAt: { not: null } },
+        select: { resolvedAt: true, dueAt: true, firstSeenAt: true, severity: true },
+      }),
+      prisma.asset.count({ where: { organizationId: orgId, status: "active" } }),
+      prisma.asset.count({ where: { organizationId: orgId, status: "active", criticality: { lte: 2 }, internetFacing: true } }),
+    ]);
+
+    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+    const bySource: Record<string, number> = {};
+    for (const v of open) {
+      bySeverity[v.severity]++;
+      bySource[v.source] = (bySource[v.source] ?? 0) + 1;
+    }
+    const overdue = open.filter((v) => v.dueAt && v.dueAt < now).length;
+    const withinSla = closed.filter((v) => v.resolvedAt! <= v.dueAt!).length;
+    const criticalClosed = closed.filter((v) => v.severity === "critical");
+    const mttrCriticalDays = criticalClosed.length
+      ? Math.round((criticalClosed.reduce((s, v) => s + (v.resolvedAt!.getTime() - v.firstSeenAt.getTime()), 0) / criticalClosed.length / DAY) * 10) / 10
+      : null;
+
+    return {
+      score: organizationScore(open),
+      assets,
+      exposedCriticalAssets: exposedCritical,
+      open: open.length,
+      bySeverity,
+      bySource,
+      byStatus: Object.fromEntries(byStatus.map((s) => [s.status, s._count._all])),
+      overdue,
+      slaCompliance: closed.length ? Math.round((withinSla / closed.length) * 100) : null,
+      mttrCriticalDays,
+    };
+  });
+
+  app.get("/api/v1/vulnerabilities/:id", { preHandler: [app.authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const v = await prisma.vulnerability.findFirst({ where: { id, organizationId: req.principal.organizationId }, include });
+    if (!v) return reply.code(404).send({ error: "not_found" });
+    return { vulnerability: v };
+  });
+
+  app.patch(
+    "/api/v1/vulnerabilities/:id",
+    { preHandler: [app.authenticate, app.requireRole(...WORK)] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const body = updateVulnerabilitySchema.parse(req.body);
+      const v = await prisma.vulnerability.findFirst({ where: { id, organizationId: req.principal.organizationId }, include });
+      if (!v) return reply.code(404).send({ error: "not_found" });
+      const res = await applyChange(v, body, req.principal);
+      if (res.error) return reply.code(res.error === "forbidden" ? 403 : 422).send({ error: res.error });
+      const updated = await prisma.vulnerability.update({ where: { id }, data: res.data!, include });
+      await recordAudit({
+        organizationId: req.principal.organizationId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: "vulnerability.updated",
+        resourceType: "vulnerability",
+        resourceId: id,
+        metadata: {
+          title: v.title,
+          ...(body.status ? { from: v.status, to: body.status } : {}),
+          ...(body.reason ? { reason: body.reason } : {}),
+          ...(body.assigneeId !== undefined ? { assigneeId: body.assigneeId } : {}),
+        },
+      });
+      return { vulnerability: updated };
+    },
+  );
+
+  app.post(
+    "/api/v1/vulnerabilities/bulk",
+    { preHandler: [app.authenticate, app.requireRole("owner", "admin", "security_manager")] },
+    async (req) => {
+      const body = bulkVulnerabilitySchema.parse(req.body);
+      const vulns = await prisma.vulnerability.findMany({
+        where: { id: { in: body.ids }, organizationId: req.principal.organizationId },
+        include,
+      });
+      const change: UpdateVulnerabilityInput = {
+        ...(body.status ? { status: body.status } : {}),
+        ...(body.assigneeId !== undefined ? { assigneeId: body.assigneeId } : {}),
+        ...(body.team !== undefined ? { team: body.team } : {}),
+      };
+      let updated = 0;
+      const errors: { id: string; error: string }[] = [];
+      for (const v of vulns) {
+        const res = await applyChange(v, change, req.principal);
+        if (res.error) {
+          errors.push({ id: v.id, error: res.error });
+          continue;
+        }
+        await prisma.vulnerability.update({ where: { id: v.id }, data: res.data! });
+        updated++;
+      }
+      await recordAudit({
+        organizationId: req.principal.organizationId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: "vulnerability.bulk_updated",
+        resourceType: "vulnerability",
+        metadata: { count: updated, ...change },
+      });
+      return { updated, errors };
+    },
+  );
+
+  app.post(
+    "/api/v1/vulnerabilities/:id/ticket",
+    { preHandler: [app.authenticate, app.requireRole(...WORK)] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { provider } = vulnerabilityTicketSchema.parse(req.body);
+      try {
+        const ticket = await createVulnerabilityTicket(config, req.principal.organizationId, id, provider);
+        await recordAudit({
+          organizationId: req.principal.organizationId,
+          actorType: "user",
+          actorId: req.principal.userId,
+          action: "remediation.created",
+          resourceType: "vulnerability",
+          resourceId: id,
+          metadata: ticket,
+        });
+        return reply.code(201).send({ ticket });
+      } catch (err) {
+        if (err instanceof TicketError) {
+          return reply.code(err.code === "not_found" ? 404 : err.code === "ticket_exists" ? 409 : 422).send({ error: err.code });
+        }
+        req.log.warn({ err: err instanceof Error ? err.message : String(err), provider }, "ticket creation failed");
+        return reply.code(502).send({ error: "tracker_unavailable" });
+      }
+    },
+  );
+
+  // ── SLA policy ──
+  app.get("/api/v1/sla-policy", { preHandler: [app.authenticate] }, async (req) => {
+    const policy = await slaFor(req.principal.organizationId);
+    return { policy: { criticalDays: policy.criticalDays, highDays: policy.highDays, mediumDays: policy.mediumDays, lowDays: policy.lowDays }, defaults: DEFAULT_SLA };
+  });
+
+  app.put(
+    "/api/v1/sla-policy",
+    { preHandler: [app.authenticate, app.requireRole("owner", "admin")] },
+    async (req) => {
+      const orgId = req.principal.organizationId;
+      const body = slaPolicySchema.parse(req.body);
+      await prisma.slaPolicy.upsert({ where: { organizationId: orgId }, create: { organizationId: orgId, ...body }, update: body });
+      // Every active deadline is recomputed from its first sighting under the
+      // new policy (deadlines set by hand included — the dashboard says so).
+      const active = await prisma.vulnerability.findMany({
+        where: { organizationId: orgId, status: { in: [...ACTIVE] } },
+        select: { id: true, severity: true, firstSeenAt: true },
+      });
+      for (let i = 0; i < active.length; i += 200) {
+        await prisma.$transaction(
+          active.slice(i, i + 200).map((v) =>
+            prisma.vulnerability.update({ where: { id: v.id }, data: { dueAt: dueDate(v.severity, v.firstSeenAt, body), slaAlertedAt: null } }),
+          ),
+        );
+      }
+      await recordAudit({
+        organizationId: orgId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: "sla.updated",
+        resourceType: "organization",
+        resourceId: orgId,
+        metadata: body,
+      });
+      return { policy: body, recomputed: active.length };
+    },
+  );
+}
