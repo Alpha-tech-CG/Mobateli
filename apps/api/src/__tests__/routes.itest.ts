@@ -1456,6 +1456,8 @@ test("platform: GitHub App manifest flow is operator-only and stores credentials
   assert.match(manifest.hook_attributes.url, /\/webhooks\/github$/);
   assert.deepEqual(manifest.default_permissions, {
     contents: "read", metadata: "read", pull_requests: "write", checks: "write",
+    // Remediation tickets from the Vulnerability Hub (GitHub Issues).
+    issues: "write",
   });
 
   // Another organization's owner is not the operator.
