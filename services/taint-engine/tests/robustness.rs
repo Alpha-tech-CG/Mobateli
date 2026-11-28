@@ -63,6 +63,19 @@ fn deeply_nested_brackets_do_not_overflow() {
 }
 
 #[test]
+fn parser_that_never_returns_is_cut_off() {
+    // Found by libFuzzer, minimized: the TSX grammar loops forever (and keeps
+    // allocating) on this input. The parse budget stops it; the file is then
+    // treated as unparseable.
+    let src = r#"(e={:-1";/"))t()#"#;
+    assert_eq!(assert_fast("tsx-stall", "a.tsx", src), 0);
+    // The same text in the other grammars parses normally.
+    for path in ["a.js", "a.ts", "a.py"] {
+        assert_fast("tsx-stall-other", path, src);
+    }
+}
+
+#[test]
 fn huge_argument_lists_are_linear() {
     // `named_child(i)` per argument was O(i): many keyword arguments before the
     // first positional one made the call quadratic.
