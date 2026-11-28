@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, ApiError, apiDownload, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, KpiCard } from "@/components/ui";
+import { Card, KpiCard, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { Asset, AssetType } from "@/lib/types";
 import { ASSET_TYPE_LABEL, CRITICALITY_LABEL, formatDate } from "@/lib/hub-labels";
 
@@ -67,16 +67,12 @@ function Inventory() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Actifs</h1>
-        <p className="text-sm text-muted-foreground">
-          Inventaire de ce que votre organisation expose : dépôts, serveurs et leurs conteneurs et services, applications
-          vérifiées, sauvegardes — créés automatiquement — et les actifs que vous déclarez. La criticité, l&apos;équipe et
-          le propriétaire que vous renseignez pèsent dans la priorité des vulnérabilités.
-        </p>
-      </header>
+      <PageHeader
+        title="Actifs"
+        description={<>Inventaire de ce que votre organisation expose : dépôts, serveurs et leurs conteneurs et services, applications vérifiées, sauvegardes — créés automatiquement — et les actifs que vous déclarez. La criticité, l&apos;équipe et le propriétaire que vous renseignez pèsent dans la priorité des vulnérabilités.</>}
+      />
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <KpiCard label="Actifs suivis" value={active.length} />
@@ -109,13 +105,13 @@ function Inventory() {
         <table className="w-full text-sm">
           <thead className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
             <tr>
-              <th className="px-4 py-2">Actif</th>
-              <th className="px-4 py-2">Type</th>
-              <th className="px-4 py-2">Criticité</th>
-              <th className="px-4 py-2">Exposition</th>
-              <th className="px-4 py-2">Équipe</th>
-              <th className="px-4 py-2">Vulnérabilités</th>
-              <th className="px-4 py-2">Vu le</th>
+              <Th>Actif</Th>
+              <Th>Type</Th>
+              <Th>Criticité</Th>
+              <Th>Exposition</Th>
+              <Th>Équipe</Th>
+              <Th>Vulnérabilités</Th>
+              <Th>Vu le</Th>
             </tr>
           </thead>
           <tbody>
@@ -218,7 +214,7 @@ function AddAsset({ onDone }: { onDone: () => void }) {
           <option value="true">Exposé à Internet</option>
           <option value="false">Interne</option>
         </select>
-        <button className="col-span-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">Ajouter</button>
+        <button className={`${btn("primary")} col-span-2`}>Ajouter</button>
       </form>
       {message ? <p className="mt-2 text-xs text-muted-foreground">{message}</p> : null}
     </Card>
@@ -271,7 +267,7 @@ function ImportProwler({ onDone }: { onDone: () => void }) {
           if (file) setReport(await file.text());
         }}
       />
-      <button disabled={!report || busy} onClick={() => void submit()} className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50">
+      <button disabled={!report || busy} onClick={() => void submit()} className={btn("primary")}>
         {busy ? "Import…" : "Importer"}
       </button>
       {message ? <p className="mt-2 text-xs text-muted-foreground">{message}</p> : null}
@@ -300,10 +296,10 @@ function AdmissionPolicies() {
         rapports.
       </p>
       <div className="flex flex-wrap gap-2">
-        <button onClick={() => void download(false)} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90">
+        <button onClick={() => void download(false)} className={btn("primary", "sm")}>
           Télécharger (Audit)
         </button>
-        <button onClick={() => void download(true)} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/50">
+        <button onClick={() => void download(true)} className={btn("secondary", "sm")}>
           Télécharger (Enforce)
         </button>
       </div>
@@ -356,7 +352,7 @@ function ImportCsv({ onDone }: { onDone: () => void }) {
         placeholder={"type,name,criticality,team\ndomain,example.com,2,plateforme"}
         className={`${inputClass} w-full font-mono text-xs`}
       />
-      <button disabled={!csv.trim()} onClick={() => void submit()} className="mt-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50">
+      <button disabled={!csv.trim()} onClick={() => void submit()} className={`${btn("primary")} mt-2`}>
         Importer
       </button>
       {message ? <p className="mt-2 text-xs text-muted-foreground">{message}</p> : null}

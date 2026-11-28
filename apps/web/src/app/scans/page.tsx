@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, btn, Notice, Th } from "@/components/ui";
 import { RiskBadge } from "@/components/risk-badge";
 import { ScanProgress } from "@/components/scan-progress";
 import type { RepositoryRow, ScanDetail, ScanRow } from "@/lib/types";
@@ -111,16 +111,12 @@ function Scans() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Analyser un dépôt</h1>
-        <p className="text-sm text-muted-foreground">
-          Analysez le code existant d&apos;un dépôt connecté (branche principale) : secrets, failles de
-          code, prompt injection et dépendances. Le code est lu en mémoire puis oublié ; seuls les
-          résultats sont conservés.
-        </p>
-      </header>
+      <PageHeader
+        title="Analyser un dépôt"
+        description={<>Analysez le code existant d&apos;un dépôt connecté (branche principale) : secrets, failles de code, prompt injection et dépendances. Le code est lu en mémoire puis oublié ; seuls les résultats sont conservés.</>}
+      />
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <Card className="space-y-4 p-5">
         {loaded && !repos.length ? (
@@ -151,7 +147,7 @@ function Scans() {
                 type="button"
                 onClick={start}
                 disabled={!selected?.scannable || Boolean(running)}
-                className="cursor-pointer rounded-md bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+                className={btn("primary")}
               >
                 {running ? "Analyse en cours…" : "Lancer l'analyse"}
               </button>
@@ -209,11 +205,11 @@ function Scans() {
             <table className="w-full min-w-[640px] text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="px-4 py-2 font-medium">Dépôt</th>
-                  <th className="px-4 py-2 font-medium">Déclenchement</th>
-                  <th className="px-4 py-2 font-medium">Risque</th>
-                  <th className="px-4 py-2 font-medium">Constats</th>
-                  <th className="px-4 py-2 font-medium">Date</th>
+                  <Th>Dépôt</Th>
+                  <Th>Déclenchement</Th>
+                  <Th>Risque</Th>
+                  <Th>Constats</Th>
+                  <Th>Date</Th>
                 </tr>
               </thead>
               <tbody>

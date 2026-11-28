@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, SeverityBadge } from "@/components/ui";
+import { useConfirm } from "@/components/confirm";
+import { Card, SeverityBadge, PageHeader, btn, Notice } from "@/components/ui";
 import type { ScanTargetRow, Severity, WebFindingRow, WebScanDetail } from "@/lib/types";
 import { formatDate } from "@/lib/hub-labels";
 
@@ -52,6 +53,7 @@ export default function WebTargetsPage() {
 }
 
 function WebShield() {
+  const confirm = useConfirm();
   const session = getSession();
   const canManage = ["owner", "admin", "security_manager", "devops"].includes(session?.role ?? "");
   const [targets, setTargets] = useState<ScanTargetRow[]>([]);
@@ -113,23 +115,17 @@ function WebShield() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Applications web</h1>
-        <p className="text-sm text-muted-foreground">
-          Contrôle passif de vos sites et API : en-têtes de sécurité, cookies, CORS, redirection HTTPS, TLS et certificats,
-          fichiers sensibles exposés (.env, .git, sauvegardes), document OpenAPI. Uniquement sur un site dont vous avez
-          prouvé la propriété ; quelques dizaines de requêtes GET espacées, aucune charge utile, aucun formulaire soumis.
-        </p>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Le <strong>scan actif</strong> (DAST léger) envoie en plus des marqueurs inertes dans les paramètres des routes GET
-          (XSS réfléchie, erreur SQL, redirection ouverte) — toujours en GET, sans formulaire ni écriture. Il démarre
-          directement sur une cible de staging ou de développement ; sur toute autre cible, il attend l&apos;approbation
-          d&apos;un Owner, Admin ou Security Manager. Pour un test complet, lancez OWASP ZAP de votre côté et importez son
-          rapport JSON.
-        </p>
-      </header>
+      <PageHeader
+        title="Applications web"
+        description={
+          <>
+            <p>Contrôle passif de vos sites et API : en-têtes de sécurité, cookies, CORS, redirection HTTPS, TLS et certificats, fichiers sensibles exposés (.env, .git, sauvegardes), document OpenAPI. Uniquement sur un site dont vous avez prouvé la propriété ; quelques dizaines de requêtes GET espacées, aucune charge utile, aucun formulaire soumis.</p>
+            <p>Le <strong>scan actif</strong> (DAST léger) envoie en plus des marqueurs inertes dans les paramètres des routes GET (XSS réfléchie, erreur SQL, redirection ouverte) — toujours en GET, sans formulaire ni écriture. Il démarre directement sur une cible de staging ou de développement ; sur toute autre cible, il attend l&apos;approbation d&apos;un Owner, Admin ou Security Manager. Pour un test complet, lancez OWASP ZAP de votre côté et importez son rapport JSON.</p>
+          </>
+        }
+      />
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
       {notice ? <Card className="p-4 text-sm">{notice}</Card> : null}
 
       {canManage ? <AddTarget onDone={(m) => void action(async () => undefined, m)} onError={setError} /> : null}
@@ -198,12 +194,12 @@ function WebShield() {
                     </Btn>
                     <Btn
                       disabled={!!running}
-                      onClick={() => {
+                      onClick={async () => {
                         const production = t.environment !== "staging" && t.environment !== "development";
                         const text = production
                           ? `Scan actif sur ${t.origin} (environnement ${t.environment}) : la demande part en approbation. Continuer ?`
                           : `Scan actif sur ${t.origin} : des marqueurs inertes seront envoyés dans les paramètres GET (${t.maxRequests} requêtes max). Continuer ?`;
-                        if (!confirm(text)) return;
+                        if (!(await confirm({ message: text }))) return;
                         void action(async () => {
                           const r = await api<{ scanId?: string; approvalId?: string }>(`/api/v1/scan-targets/${t.id}/active-scans`, { method: "POST" });
                           if (r.scanId) follow(r.scanId);
@@ -229,8 +225,8 @@ function WebShield() {
                 {t.lastScan ? <Btn onClick={() => follow(t.lastScan!.id)}>Voir le dernier scan</Btn> : null}
                 <Btn
                   danger
-                  onClick={() => {
-                    if (confirm("Retirer cette cible et ses résultats ?")) void action(() => api(`/api/v1/scan-targets/${t.id}`, { method: "DELETE" }));
+                  onClick={async () => {
+                    if ((await confirm({ message: "Retirer cette cible et ses résultats ?", tone: "danger" }))) void action(() => api(`/api/v1/scan-targets/${t.id}`, { method: "DELETE" }));
                   }}
                 >
                   Retirer
@@ -309,7 +305,7 @@ function AddTarget({ onDone, onError }: { onDone: (msg: string) => void; onError
           <input type="number" min={0} max={23} placeholder="début" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} className={`${inputClass} w-20`} />
           <input type="number" min={0} max={23} placeholder="fin" value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} className={`${inputClass} w-20`} />
         </div>
-        <button className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">Ajouter</button>
+        <button className={btn("primary")}>Ajouter</button>
       </form>
     </Card>
   );
@@ -434,7 +430,7 @@ function OpenApiCard() {
         }}
       />
       <textarea value={doc} onChange={(e) => setDoc(e.target.value)} rows={5} placeholder='{"openapi": "3.0.0", "paths": {…}}' className={`${inputClass} w-full font-mono text-xs`} />
-      <button disabled={doc.trim().length < 2} onClick={() => void run()} className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50">
+      <button disabled={doc.trim().length < 2} onClick={() => void run()} className={btn("primary")}>
         Analyser
       </button>
       {error ? <p className="text-sm text-destructive">{error}</p> : null}

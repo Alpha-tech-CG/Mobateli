@@ -5,7 +5,8 @@ import QRCode from "qrcode";
 import { CheckCircle2 } from "lucide-react";
 import { api, apiDownload, ApiError, clearToken, getSession, setToken } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { useConfirm } from "@/components/confirm";
+import { Card, PageHeader, btn } from "@/components/ui";
 
 export default function SecuritySettingsPage() {
   return (
@@ -29,7 +30,7 @@ function SecuritySettings() {
 
   useEffect(() => {
     if (!otpauth) return;
-    void QRCode.toDataURL(otpauth, { margin: 1, width: 200 }).then(setQr);
+    void QRCode.toDataURL(otpauth, { margin: 1, width: 200 }).then(setQr).catch(() => setQr(null));
   }, [otpauth]);
 
   async function start() {
@@ -74,13 +75,10 @@ function SecuritySettings() {
 
   return (
     <div className="max-w-xl space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Sécurité du compte</h1>
-        <p className="text-sm text-muted-foreground">
-          Double authentification (TOTP) avec une application comme Google Authenticator, 1Password
-          ou Microsoft Authenticator. Obligatoire pour les rôles Owner et Admin.
-        </p>
-      </header>
+      <PageHeader
+        title="Sécurité du compte"
+        description={<>Double authentification (TOTP) avec une application comme Google Authenticator, 1Password ou Microsoft Authenticator. Obligatoire pour les rôles Owner et Admin.</>}
+      />
 
       <Card className="space-y-4 p-5">
         {enabled ? (
@@ -116,7 +114,7 @@ function SecuritySettings() {
             <button
               type="submit"
               disabled={busy}
-              className="cursor-pointer rounded-md bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+              className={btn("primary")}
             >
               Activer
             </button>
@@ -128,7 +126,7 @@ function SecuritySettings() {
             <button
               onClick={start}
               disabled={busy}
-              className="cursor-pointer rounded-md bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+              className={btn("primary")}
             >
               Configurer la MFA
             </button>
@@ -149,6 +147,7 @@ function SecuritySettings() {
 
 /** RGPD: data portability and the right to erasure (cahier §10.1, §11.3). */
 function PrivacyCard() {
+  const confirm = useConfirm();
   const session = getSession();
   const isOwner = session?.role === "owner";
   const canExport = isOwner || session?.role === "admin";
@@ -167,7 +166,7 @@ function PrivacyCard() {
 
   async function erase(e: FormEvent) {
     e.preventDefault();
-    if (!confirm("Supprimer définitivement l'organisation et toutes ses données ? Action irréversible.")) return;
+    if (!(await confirm({ message: "Supprimer définitivement l'organisation et toutes ses données ? Action irréversible.", tone: "danger" }))) return;
     setBusy(true);
     setError(null);
     try {
@@ -197,7 +196,7 @@ function PrivacyCard() {
         <button
           type="button"
           onClick={exportData}
-          className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm hover:bg-muted"
+          className={btn("secondary")}
         >
           Exporter toutes les données (JSON)
         </button>

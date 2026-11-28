@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, KpiCard } from "@/components/ui";
+import { Card, KpiCard, PageHeader, btn, Notice, Th } from "@/components/ui";
 import { ScoreBadge } from "@/components/score";
 import { AgentInstall } from "@/components/agent-install";
 import type { ServerRow } from "@/lib/types";
@@ -72,13 +72,10 @@ function Servers() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Serveurs</h1>
-        <p className="text-sm text-muted-foreground">
-          Infra Shield : ports exposés, SSH, firewall, Docker et mises à jour de vos VPS, audités
-          par un agent en lecture seule.
-        </p>
-      </header>
+      <PageHeader
+        title="Serveurs"
+        description={<>Infra Shield : ports exposés, SSH, firewall, Docker et mises à jour de vos VPS, audités par un agent en lecture seule.</>}
+      />
 
       <div className="grid gap-4 sm:grid-cols-3">
         <KpiCard label="Serveurs" value={servers.length} />
@@ -86,7 +83,7 @@ function Servers() {
         <KpiCard label="Risques critiques" value={critical} />
       </div>
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <Card className="p-4">
         <h2 className="mb-3 text-sm font-semibold">Connecter un serveur</h2>
@@ -96,7 +93,7 @@ function Servers() {
             <button
               type="button"
               onClick={() => setNewToken(null)}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted"
+              className={btn("secondary")}
             >
               J&apos;ai copié le token
             </button>
@@ -143,7 +140,7 @@ function Servers() {
             <button
               type="submit"
               disabled={busy}
-              className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+              className={btn("primary")}
             >
               Générer le token
             </button>
@@ -156,11 +153,11 @@ function Servers() {
           <table className="w-full min-w-[560px] text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs text-muted-foreground">
-              <th className="px-4 py-2 font-medium">Serveur</th>
-              <th className="px-4 py-2 font-medium">Environnement</th>
-              <th className="px-4 py-2 font-medium">Score</th>
-              <th className="px-4 py-2 font-medium">Points à corriger</th>
-              <th className="px-4 py-2 font-medium">Dernier audit</th>
+              <Th>Serveur</Th>
+              <Th>Environnement</Th>
+              <Th>Score</Th>
+              <Th>Points à corriger</Th>
+              <Th>Dernier audit</Th>
             </tr>
           </thead>
           <tbody>

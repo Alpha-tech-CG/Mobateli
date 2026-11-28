@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, SeverityBadge } from "@/components/ui";
+import { Card, SeverityBadge, PageHeader, btn, Notice } from "@/components/ui";
 import type { Severity } from "@/lib/types";
 import { formatDate } from "@/lib/hub-labels";
 
@@ -79,15 +79,11 @@ function Compliance() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Conformité</h1>
-        <p className="text-sm text-muted-foreground">
-          Chaque contrôle est mesuré à partir de ce que CodeGate voit (vulnérabilités ouvertes, MFA, journaux, analyses
-          récentes) ou attesté par vous avec une preuve. Un contrôle sans source de données reste « non évalué » : il
-          n&apos;est jamais compté comme conforme par défaut.
-        </p>
-      </header>
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      <PageHeader
+        title="Conformité"
+        description={<>Chaque contrôle est mesuré à partir de ce que CodeGate voit (vulnérabilités ouvertes, MFA, journaux, analyses récentes) ou attesté par vous avec une preuve. Un contrôle sans source de données reste « non évalué » : il n&apos;est jamais compté comme conforme par défaut.</>}
+      />
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         {frameworks.map((f) => (
@@ -211,7 +207,7 @@ function ControlItem({ framework, control: c, canAttest, onSaved }: { framework:
           <input placeholder="Lien vers la preuve (https://…)" value={form.evidenceUrl} onChange={(e) => setForm({ ...form, evidenceUrl: e.target.value })} className={`${inputClass} md:col-span-2`} />
           <textarea placeholder="Commentaire (périmètre, justification)" value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} rows={2} className={`${inputClass} md:col-span-2`} />
           <div className="flex items-center gap-2 md:col-span-2">
-            <button onClick={() => void save()} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90">Enregistrer</button>
+            <button onClick={() => void save()} className={btn("primary", "sm")}>Enregistrer</button>
             {!c.manual ? <span className="text-xs text-muted-foreground">Un contrôle mesuré automatiquement ne peut être que déclaré non applicable.</span> : null}
             {message ? <span className="text-xs text-destructive">{message}</span> : null}
           </div>

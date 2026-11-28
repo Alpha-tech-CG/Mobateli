@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, Plug, Bell, Gitlab, Github, Ticket, UserCog, KeyRound } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { useConfirm } from "@/components/confirm";
+import { Card, PageHeader, btn } from "@/components/ui";
 
 export default function IntegrationsPage() {
   return (
@@ -64,12 +65,10 @@ function Integrations() {
 
   return (
     <div>
-      <header className="mb-6">
-        <h1 className="text-xl font-semibold">Intégrations</h1>
-        <p className="text-sm text-muted-foreground">
-          Connectez vos outils pour la remédiation et le déploiement.
-        </p>
-      </header>
+      <PageHeader
+        title="Intégrations"
+        description={<>Connectez vos outils pour la remédiation et le déploiement.</>}
+      />
 
       <GithubCard />
 
@@ -94,7 +93,7 @@ function Integrations() {
             <button
               onClick={disconnect}
               disabled={busy}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+              className={btn("danger")}
             >
               Déconnecter
             </button>
@@ -128,7 +127,7 @@ function Integrations() {
             <button
               type="submit"
               disabled={busy}
-              className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+              className={btn("primary")}
             >
               {busy ? "Connexion…" : "Connecter Linear"}
             </button>
@@ -223,7 +222,7 @@ function SamlCard() {
           <button
             onClick={disconnect}
             disabled={busy}
-            className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+            className={btn("danger")}
           >
             Supprimer la configuration
           </button>
@@ -265,7 +264,7 @@ function SamlCard() {
           <button
             type="submit"
             disabled={busy}
-            className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+            className={btn("primary")}
           >
             {busy ? "Enregistrement…" : "Configurer SAML"}
           </button>
@@ -343,14 +342,14 @@ function ScimCard() {
             <button
               onClick={generate}
               disabled={busy}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+              className={btn("secondary")}
             >
               Régénérer le jeton
             </button>
             <button
               onClick={disconnect}
               disabled={busy}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+              className={btn("danger")}
             >
               Désactiver
             </button>
@@ -360,7 +359,7 @@ function ScimCard() {
         <button
           onClick={generate}
           disabled={busy}
-          className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+          className={btn("primary")}
         >
           {busy ? "Génération…" : "Activer SCIM"}
         </button>
@@ -447,7 +446,7 @@ function JiraCard() {
           <button
             onClick={disconnect}
             disabled={busy}
-            className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+            className={btn("danger")}
           >
             Déconnecter
           </button>
@@ -461,7 +460,7 @@ function JiraCard() {
           <button
             type="submit"
             disabled={busy}
-            className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+            className={btn("primary")}
           >
             {busy ? "Connexion…" : "Connecter Jira"}
           </button>
@@ -544,14 +543,14 @@ function GitlabCard() {
             <button
               onClick={connect}
               disabled={busy}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+              className={btn("secondary")}
             >
               Régénérer le token
             </button>
             <button
               onClick={disconnect}
               disabled={busy}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+              className={btn("danger")}
             >
               Déconnecter
             </button>
@@ -561,7 +560,7 @@ function GitlabCard() {
         <button
           onClick={connect}
           disabled={busy}
-          className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+          className={btn("primary")}
         >
           {busy ? "Génération…" : "Connecter GitLab"}
         </button>
@@ -647,14 +646,14 @@ function SlackCard() {
             <button
               onClick={test}
               disabled={busy}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+              className={btn("secondary")}
             >
               Envoyer un test
             </button>
             <button
               onClick={disconnect}
               disabled={busy}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+              className={btn("danger")}
             >
               Déconnecter
             </button>
@@ -678,7 +677,7 @@ function SlackCard() {
           <button
             type="submit"
             disabled={busy}
-            className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+            className={btn("primary")}
           >
             {busy ? "Connexion…" : "Connecter Slack"}
           </button>
@@ -699,6 +698,7 @@ interface GithubInstallationRow {
 
 /** US01 — install the CodeGate GitHub App, choose repositories, revoke anytime. */
 function GithubCard() {
+  const confirm = useConfirm();
   const [configured, setConfigured] = useState(true);
   const [rows, setRows] = useState<GithubInstallationRow[]>([]);
   const [busy, setBusy] = useState(false);
@@ -731,7 +731,7 @@ function GithubCard() {
   }
 
   async function revoke(id: string) {
-    if (!confirm("Désinstaller CodeGate de ce compte GitHub ? Les PR ne seront plus analysées.")) return;
+    if (!(await confirm({ message: "Désinstaller CodeGate de ce compte GitHub ? Les PR ne seront plus analysées.", tone: "danger" }))) return;
     await api(`/api/v1/github/installations/${id}`, { method: "DELETE" });
     load();
   }
@@ -772,7 +772,7 @@ function GithubCard() {
           type="button"
           onClick={connect}
           disabled={busy}
-          className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+          className={btn("primary")}
         >
           {rows.length ? "Ajouter un compte / des dépôts" : "Connecter GitHub"}
         </button>
@@ -822,7 +822,7 @@ function LinearWebhook() {
       <button
         type="button"
         onClick={configure}
-        className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted"
+        className={btn("secondary")}
       >
         Synchroniser les statuts depuis Linear
       </button>
@@ -898,7 +898,7 @@ function GitlabApiForm() {
       <button
         type="submit"
         disabled={busy}
-        className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50"
+        className={btn("secondary")}
       >
         {status?.apiConfigured ? "Remplacer le jeton" : "Enregistrer l'accès API"}
       </button>

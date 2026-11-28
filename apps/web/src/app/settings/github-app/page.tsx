@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CheckCircle2, Github } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, btn } from "@/components/ui";
 
 interface Status {
   configured: boolean;
@@ -95,15 +95,17 @@ function GithubApp() {
 
   return (
     <div className="max-w-xl space-y-6">
-      <header>
-        <h1 className="flex items-center gap-2 text-xl font-semibold">
-          <Github className="size-5" aria-hidden /> Application GitHub
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          L&apos;App GitHub de votre installation CodeGate : c&apos;est elle que vos équipes installent sur
-          leurs dépôts pour faire analyser chaque pull request.
-        </p>
-      </header>
+      <PageHeader
+        back={{ href: "/integrations", label: "Intégrations" }}
+        icon={<Github className="size-6" aria-hidden />}
+        title="Application GitHub"
+        description={
+          <>
+            L&apos;App GitHub de votre installation CodeGate : c&apos;est elle que vos équipes installent sur leurs
+            dépôts pour faire analyser chaque pull request.
+          </>
+        }
+      />
 
       {msg ? <Card className="p-4 text-sm">{msg}</Card> : null}
 
@@ -122,7 +124,7 @@ function GithubApp() {
             <span className="text-xs text-muted-foreground">({status.source === "env" ? "variables d'environnement" : "créée depuis CodeGate"})</span>
           </p>
           <div className="flex flex-wrap gap-2">
-            <Link href="/integrations" className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:opacity-90">
+            <Link href="/integrations" className={btn("primary")}>
               Connecter mes dépôts
             </Link>
           </div>
@@ -164,7 +166,7 @@ function GithubApp() {
             </label>
             <button
               type="submit"
-              className="cursor-pointer rounded-md bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:opacity-90"
+              className={btn("primary")}
             >
               Créer l&apos;App sur GitHub
             </button>

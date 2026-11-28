@@ -5,7 +5,8 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, SeverityBadge } from "@/components/ui";
+import { useConfirm } from "@/components/confirm";
+import { Card, SeverityBadge, PageHeader, Notice } from "@/components/ui";
 import type { AssetDetail, MemberRow, Severity, VulnStatus } from "@/lib/types";
 import { ASSET_TYPE_LABEL, CRITICALITY_LABEL, formatDate, isOverdue, VULN_SOURCE_LABEL, VULN_STATUS_LABEL } from "@/lib/hub-labels";
 
@@ -51,6 +52,7 @@ function show(v: unknown): string {
 }
 
 function AssetView() {
+  const confirm = useConfirm();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const session = getSession();
@@ -92,7 +94,7 @@ function AssetView() {
   }
 
   async function remove() {
-    if (!confirm("Supprimer cet actif déclaré et ses vulnérabilités associées ?")) return;
+    if (!(await confirm({ message: "Supprimer cet actif déclaré et ses vulnérabilités associées ?", tone: "danger" }))) return;
     try {
       await api(`/api/v1/assets/${id}`, { method: "DELETE" });
       router.push("/assets");
@@ -101,7 +103,7 @@ function AssetView() {
     }
   }
 
-  if (error) return <Card className="p-4 text-sm text-destructive">{error}</Card>;
+  if (error) return <Notice tone="error">{error}</Notice>;
   if (!asset) return null;
   const memberName = (uid: unknown) => members.find((m) => m.id === uid)?.name ?? show(uid);
   const attrs = Object.entries(asset.attributes ?? {}).filter(([, v]) => v !== null && !(Array.isArray(v) && !v.length));
@@ -109,16 +111,18 @@ function AssetView() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <Link href="/assets" className="text-xs text-muted-foreground hover:underline">← Actifs</Link>
-        <h1 className="text-xl font-semibold">{asset.name}</h1>
-        <p className="text-sm text-muted-foreground">
-          {ASSET_TYPE_LABEL[asset.type]}
-          {asset.parent ? <> sur <Link href={`/assets/${asset.parent.id}`} className="hover:underline">{asset.parent.name}</Link></> : null}
-          {" · "}vu pour la première fois le {formatDate(asset.firstSeenAt)}, dernière fois le {formatDate(asset.lastSeenAt)}
-          {asset.status !== "active" ? ` · ${asset.status}` : ""}
-        </p>
-      </header>
+      <PageHeader
+        back={{ href: "/assets", label: "Actifs" }}
+        title={asset.name}
+        description={
+          <>
+            {ASSET_TYPE_LABEL[asset.type]}
+            {asset.parent ? <> sur <Link href={`/assets/${asset.parent.id}`} className="hover:underline">{asset.parent.name}</Link></> : null}
+            {" · "}vu pour la première fois le {formatDate(asset.firstSeenAt)}, dernière fois le {formatDate(asset.lastSeenAt)}
+            {asset.status !== "active" ? ` · ${asset.status}` : ""}
+          </>
+        }
+      />
 
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
         <div className="space-y-6">

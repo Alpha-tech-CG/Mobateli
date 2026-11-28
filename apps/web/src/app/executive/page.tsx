@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, KpiCard, SeverityBadge } from "@/components/ui";
+import { Card, KpiCard, SeverityBadge, PageHeader, Notice } from "@/components/ui";
 import type { Severity } from "@/lib/types";
 import { formatDate } from "@/lib/hub-labels";
 
@@ -90,19 +90,17 @@ function ExecutiveView() {
     }
   }
 
-  if (error) return <Card className="p-4 text-sm text-destructive">{error}</Card>;
+  if (error) return <Notice tone="error">{error}</Notice>;
   if (!data) return null;
   const c = data.current;
   const first = data.trend[0]?.score;
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">Direction</h1>
-          <p className="text-sm text-muted-foreground">L&apos;essentiel du niveau de sécurité, de son évolution et de la conformité.</p>
-        </div>
-        {sub ? (
+      <PageHeader
+        title="Direction"
+        description={<>L&apos;essentiel du niveau de sécurité, de son évolution et de la conformité.</>}
+        actions={sub ? (
           <label className="flex items-center gap-2 text-sm">
             Synthèse par e-mail
             <select value={sub.frequency ?? ""} onChange={(e) => void subscribe(e.target.value || null)} className="rounded-md border border-border bg-background px-2 py-1 text-sm">
@@ -113,7 +111,7 @@ function ExecutiveView() {
             {!sub.emailConfigured ? <span className="text-xs text-warning">(envoi d&apos;e-mails non configuré)</span> : null}
           </label>
         ) : null}
-      </header>
+      />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <KpiCard label="Score de sécurité" value={`${c.score}/100`} hint={first != null ? `${c.score - first >= 0 ? "+" : ""}${c.score - first} sur 90 j` : "100 = aucun point ouvert"} />

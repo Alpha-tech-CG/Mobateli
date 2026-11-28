@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, SeverityBadge } from "@/components/ui";
+import { Card, SeverityBadge, PageHeader, btn, Th } from "@/components/ui";
 import type { Policy, Severity } from "@/lib/types";
 
 const ACTIONS = ["allow", "warn", "block", "require_approval"] as const;
@@ -53,12 +53,10 @@ function Policies() {
 
   return (
     <div>
-      <header className="mb-6">
-        <h1 className="text-xl font-semibold">Politiques</h1>
-        <p className="text-sm text-muted-foreground">
-          Définissez l&apos;action à appliquer au-delà d&apos;un seuil de sévérité.
-        </p>
-      </header>
+      <PageHeader
+        title="Politiques"
+        description={<>Définissez l&apos;action à appliquer au-delà d&apos;un seuil de sévérité.</>}
+      />
 
       <Card className="mb-6 p-4">
         <form onSubmit={create} className="flex flex-wrap items-end gap-3">
@@ -103,7 +101,7 @@ function Policies() {
           <button
             type="submit"
             disabled={busy}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+            className={btn("primary")}
           >
             <Plus className="size-4" aria-hidden />
             {busy ? "Ajout…" : "Ajouter"}
@@ -117,10 +115,10 @@ function Policies() {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs text-muted-foreground">
-              <th className="px-4 py-2 font-medium">Règle</th>
-              <th className="px-4 py-2 font-medium">Action</th>
-              <th className="px-4 py-2 font-medium">Seuil</th>
-              <th className="px-4 py-2 font-medium">Portée</th>
+              <Th>Règle</Th>
+              <Th>Action</Th>
+              <Th>Seuil</Th>
+              <Th>Portée</Th>
             </tr>
           </thead>
           <tbody>

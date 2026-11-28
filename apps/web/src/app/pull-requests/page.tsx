@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Bot, ExternalLink, Info } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, StatusBadge } from "@/components/ui";
+import { Card, StatusBadge, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { OpenPullRequest, PullRequestListItem, RepositoryRow } from "@/lib/types";
 
 const ERRORS: Record<string, string> = {
@@ -85,11 +85,10 @@ function PullRequests() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold">Pull requests</h1>
-          <p className="text-sm text-muted-foreground">Analyses de sécurité des PR, générées par IA ou non.</p>
-        </div>
+      <PageHeader
+        title="Pull requests"
+        description="Analyses de sécurité des PR, générées par IA ou non."
+        actions={
         <label className="block min-w-[260px]">
           <span className="mb-1 block text-xs font-medium text-muted-foreground">Projet</span>
           <select
@@ -105,7 +104,8 @@ function PullRequests() {
             ))}
           </select>
         </label>
-      </header>
+        }
+      />
 
       <Card className="flex gap-3 p-4 text-sm">
         <Info className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
@@ -166,7 +166,7 @@ function PullRequests() {
                       type="button"
                       onClick={() => analyze(p)}
                       disabled={busy !== null}
-                      className="cursor-pointer rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+                      className={btn("primary", "sm")}
                     >
                       {busy === p.number ? "Analyse…" : p.analysis ? "Réanalyser" : "Analyser"}
                     </button>
@@ -181,19 +181,19 @@ function PullRequests() {
       <section className="space-y-2">
         <h2 className="text-sm font-semibold">Analyses</h2>
         {error ? (
-          <Card className="p-4 text-sm text-destructive">{error}</Card>
+          <Notice tone="error">{error}</Notice>
         ) : (
           <Card>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[720px] text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th className="px-4 py-2 font-medium">PR</th>
-                    <th className="px-4 py-2 font-medium">Projet</th>
-                    <th className="px-4 py-2 font-medium">Auteur</th>
-                    <th className="px-4 py-2 font-medium">Risque</th>
-                    <th className="px-4 py-2 font-medium">Problèmes</th>
-                    <th className="px-4 py-2 font-medium">Statut</th>
+                    <Th>PR</Th>
+                    <Th>Projet</Th>
+                    <Th>Auteur</Th>
+                    <Th>Risque</Th>
+                    <Th>Problèmes</Th>
+                    <Th>Statut</Th>
                   </tr>
                 </thead>
                 <tbody>

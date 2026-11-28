@@ -38,8 +38,24 @@ pub fn analyze_inputs(inputs: &[FileInput]) -> Vec<Finding> {
     out
 }
 
+/// Time a single parse may take: a fixed base plus a per-byte allowance.
+/// tree-sitter parses megabytes per second, so real files finish far below
+/// this, even in an unoptimized build; it only stops a grammar that never
+/// returns (the TSX grammar loops forever on some malformed input, found by
+/// fuzzing). Without it one file would hang the engine until the adapter's
+/// 5 s kill, dropping every finding of the pull request.
+const PARSE_BUDGET_BASE_MICROS: u64 = 1_000_000;
+const PARSE_BUDGET_MICROS_PER_BYTE: u64 = 10;
+
+fn parse_budget_micros(source: &str) -> u64 {
+    let per_byte = (source.len() as u64).saturating_mul(PARSE_BUDGET_MICROS_PER_BYTE);
+    PARSE_BUDGET_BASE_MICROS.saturating_add(per_byte)
+}
+
 /// Analyze one source string. Returns `[]` for an unsupported extension or an
-/// unparseable file — the engine never errors on input, it just finds nothing.
+/// unparseable file (including one the parser gives up on, see
+/// [`parse_budget_micros`]) — the engine never errors on input, it just finds
+/// nothing in that file.
 pub fn analyze_source(path: &str, source: &str) -> Vec<Finding> {
     let Some(language) = Language::from_path(path) else {
         return Vec::new();
@@ -48,6 +64,7 @@ pub fn analyze_source(path: &str, source: &str) -> Vec<Finding> {
     if parser.set_language(&language.ts_language()).is_err() {
         return Vec::new();
     }
+    parser.set_timeout_micros(parse_budget_micros(source));
     let Some(tree) = parser.parse(source, None) else {
         return Vec::new();
     };

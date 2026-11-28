@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, apiDownload, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, SeverityBadge } from "@/components/ui";
+import { Card, SeverityBadge, PageHeader, btn, Notice } from "@/components/ui";
 import type { MemberRow, Severity } from "@/lib/types";
 import { formatDate } from "@/lib/hub-labels";
 
@@ -137,15 +137,11 @@ function Incidents() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Incidents</h1>
-        <p className="text-sm text-muted-foreground">
-          Les événements reçus (IdP, WAF, CloudTrail, applications…) sont analysés par des règles de détection mappées sur
-          MITRE ATT&amp;CK. Une même attaque qui continue enrichit l&apos;incident existant. Les actions qui coupent un accès
-          passent toujours par une approbation humaine.
-        </p>
-      </header>
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      <PageHeader
+        title="Incidents"
+        description={<>Les événements reçus (IdP, WAF, CloudTrail, applications…) sont analysés par des règles de détection mappées sur MITRE ATT&amp;CK. Une même attaque qui continue enrichit l&apos;incident existant. Les actions qui coupent un accès passent toujours par une approbation humaine.</>}
+      />
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <div className="grid gap-6 xl:grid-cols-[1fr_460px]">
         <Card className="overflow-x-auto">
@@ -360,7 +356,7 @@ function IncidentView({ detail, members, canWork, onChanged, onError, name }: { 
 
 function Btn({ children, onClick, disabled }: { children: React.ReactNode; onClick: () => void; disabled?: boolean }) {
   return (
-    <button onClick={onClick} disabled={disabled} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50">
+    <button onClick={onClick} disabled={disabled} className={btn("secondary", "sm")}>
       {children}
     </button>
   );

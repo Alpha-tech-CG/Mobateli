@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, KpiCard } from "@/components/ui";
+import { Card, KpiCard, PageHeader, btn, Notice, Th } from "@/components/ui";
 import { ScoreBadge } from "@/components/score";
 import { BackupStatusBadge } from "@/components/backup-status";
 import { BackupInstall } from "@/components/backup-install";
@@ -46,7 +46,7 @@ function Backups() {
   }, []);
   useEffect(() => {
     load();
-    void api<{ servers: ServerRow[] }>("/api/v1/servers").then((r) => setServers(r.servers));
+    void api<{ servers: ServerRow[] }>("/api/v1/servers").then((r) => setServers(r.servers)).catch(() => setServers([]));
   }, [load]);
 
   async function create(e: FormEvent) {
@@ -85,14 +85,10 @@ function Backups() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Sauvegardes</h1>
-        <p className="text-sm text-muted-foreground">
-          Backup Shield : vos sauvegardes existent-elles, sont-elles chiffrées, intègres, isolées
-          et réellement restaurables ? Une sauvegarde non testée n&apos;est pas une sauvegarde
-          fiable.
-        </p>
-      </header>
+      <PageHeader
+        title="Sauvegardes"
+        description={<>Backup Shield : vos sauvegardes existent-elles, sont-elles chiffrées, intègres, isolées et réellement restaurables ? Une sauvegarde non testée n&apos;est pas une sauvegarde fiable.</>}
+      />
 
       <div className="grid gap-4 sm:grid-cols-3">
         <KpiCard label="Score de récupération" value={recovery === null ? "—" : `${recovery}/100`} />
@@ -104,7 +100,7 @@ function Backups() {
         />
       </div>
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <Card className="p-4">
         <h2 className="mb-3 text-sm font-semibold">Déclarer une sauvegarde</h2>
@@ -114,7 +110,7 @@ function Backups() {
             <button
               type="button"
               onClick={() => setToken(null)}
-              className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted"
+              className={btn("secondary")}
             >
               J&apos;ai copié le token
             </button>
@@ -179,7 +175,7 @@ function Backups() {
             <button
               type="submit"
               disabled={busy}
-              className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors duration-150 hover:opacity-90 disabled:opacity-50"
+              className={btn("primary")}
             >
               Générer le token
             </button>
@@ -192,11 +188,11 @@ function Backups() {
           <table className="w-full min-w-[620px] text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Sauvegarde</th>
-                <th className="px-4 py-2 font-medium">Statut</th>
-                <th className="px-4 py-2 font-medium">Score</th>
-                <th className="px-4 py-2 font-medium">Dernière exécution</th>
-                <th className="px-4 py-2 font-medium">Dernière restauration</th>
+                <Th>Sauvegarde</Th>
+                <Th>Statut</Th>
+                <Th>Score</Th>
+                <Th>Dernière exécution</Th>
+                <Th>Dernière restauration</Th>
               </tr>
             </thead>
             <tbody>

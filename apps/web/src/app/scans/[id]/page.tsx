@@ -7,7 +7,7 @@ import { ArrowLeft } from "lucide-react";
 import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { ReportButton } from "@/components/report-button";
-import { Card, SeverityBadge } from "@/components/ui";
+import { Card, SeverityBadge, PageHeader, Notice } from "@/components/ui";
 import { RiskBadge } from "@/components/risk-badge";
 import { ScanProgress } from "@/components/scan-progress";
 import { ArchitecturePanel } from "@/components/architecture-panel";
@@ -42,7 +42,7 @@ function ScanView() {
     return () => clearTimeout(timer);
   }, [id]);
 
-  if (error) return <Card className="p-4 text-sm text-destructive">{error}</Card>;
+  if (error) return <Notice tone="error">{error}</Notice>;
   if (!scan) return <p className="text-sm text-muted-foreground">Chargement…</p>;
 
   const result = scan.result;
@@ -55,21 +55,26 @@ function ScanView() {
         <ArrowLeft className="size-4" aria-hidden /> Analyses
       </Link>
 
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">{scan.repository.name}</h1>
-          <p className="font-mono text-xs text-muted-foreground">
+      <PageHeader
+        back={{ href: "/scans", label: "Analyses de dépôts" }}
+        title={scan.repository.name}
+        description={
+          <span className="font-mono text-xs">
             {scan.ref ?? ""}
             {scan.commitSha ? ` @ ${scan.commitSha.slice(0, 7)}` : ""} · {scan.filesScanned} fichiers ·{" "}
             {new Date(scan.createdAt).toLocaleString("fr-FR")}
             {scan.summary?.engine ? ` · moteur ${scan.summary.engine}` : ""}
-          </p>
-        </div>
-        <div className="flex items-start gap-3">
-          {scan.status === "done" ? <RiskBadge risk={scan.riskScore ?? 0} /> : null}
-          {scan.status === "done" ? <ReportButton type="scan" id={scan.id} name={`${scan.repository.name}-audit`} /> : null}
-        </div>
-      </header>
+          </span>
+        }
+        actions={
+          scan.status === "done" ? (
+            <>
+              <RiskBadge risk={scan.riskScore ?? 0} />
+              <ReportButton type="scan" id={scan.id} name={`${scan.repository.name}-audit`} />
+            </>
+          ) : null
+        }
+      />
 
       {scan.status !== "done" ? (
         <Card className="p-5">

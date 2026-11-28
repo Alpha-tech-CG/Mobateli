@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { MemberRow, Role } from "@/lib/types";
 
 const ROLES: { value: Role; label: string }[] = [
@@ -94,15 +94,12 @@ function Members() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Membres</h1>
-        <p className="text-sm text-muted-foreground">
-          Rôles à moindre privilège (cahier §12.1). Un membre désactivé ne peut plus se connecter
-          ; l&apos;organisation garde toujours un owner actif.
-        </p>
-      </header>
+      <PageHeader
+        title="Membres"
+        description={<>Rôles à moindre privilège (cahier §12.1). Un membre désactivé ne peut plus se connecter ; l&apos;organisation garde toujours un owner actif.</>}
+      />
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       {canManage ? (
         <Card className="p-4">
@@ -116,7 +113,7 @@ function Members() {
               <button
                 type="button"
                 onClick={() => setInvitedEmail(null)}
-                className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm hover:bg-muted"
+                className={btn("secondary")}
               >
                 Inviter quelqu&apos;un d&apos;autre
               </button>
@@ -131,7 +128,7 @@ function Members() {
               <button
                 type="button"
                 onClick={() => setTempPassword(null)}
-                className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm hover:bg-muted"
+                className={btn("secondary")}
               >
                 C&apos;est noté
               </button>
@@ -159,7 +156,7 @@ function Members() {
               </select>
               <button
                 type="submit"
-                className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:opacity-90"
+                className={btn("primary")}
               >
                 Inviter
               </button>
@@ -173,11 +170,11 @@ function Members() {
           <table className="w-full min-w-[620px] text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Membre</th>
-                <th className="px-4 py-2 font-medium">Rôle</th>
-                <th className="px-4 py-2 font-medium">Périmètre</th>
-                <th className="px-4 py-2 font-medium">MFA</th>
-                <th className="px-4 py-2 font-medium">Statut</th>
+                <Th>Membre</Th>
+                <Th>Rôle</Th>
+                <Th>Périmètre</Th>
+                <Th>MFA</Th>
+                <Th>Statut</Th>
               </tr>
             </thead>
             <tbody>
