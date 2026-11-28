@@ -22,6 +22,7 @@ export interface TlsObservation {
   legacyAccepted: { tls10: boolean; tls11: boolean };
   /** Chain validated by Node's trust store for this hostname. */
   authorized: boolean | null;
+  /** Node / OpenSSL verification error code (CERT_HAS_EXPIRED, ERR_TLS_CERT_ALTNAME_INVALID…). */
   authorizationError: string | null;
   certDaysLeft: number | null;
   selfSigned: boolean | null;
@@ -335,7 +336,8 @@ export function evaluateWeb(obs: WebObservations): WebResult {
   // ── TLS ──
   if (obs.tls) {
     const t = obs.tls;
-    if (t.certDaysLeft != null && t.certDaysLeft < 0) {
+    const expired = t.authorizationError === "CERT_HAS_EXPIRED" || (t.certDaysLeft != null && t.certDaysLeft < 0);
+    if (expired) {
       f.push({
         checkId: "tls.cert_expired",
         category: "tls",
@@ -344,7 +346,7 @@ export function evaluateWeb(obs: WebObservations): WebResult {
         title: "Certificat TLS expiré",
         detail: "Les navigateurs bloquent le site ; les clients qui ignorent l'erreur s'exposent à l'interception.",
         recommendation: "Renouvelez le certificat et automatisez le renouvellement (ACME / Let's Encrypt).",
-        evidence: `expiré depuis ${-t.certDaysLeft} jour(s)`,
+        evidence: t.certDaysLeft != null && t.certDaysLeft < 0 ? `expiré depuis ${-t.certDaysLeft} jour(s)` : "CERT_HAS_EXPIRED",
         cwe: "CWE-298",
         owasp: "A02",
       });
@@ -361,7 +363,7 @@ export function evaluateWeb(obs: WebObservations): WebResult {
         owasp: "A02",
       });
     }
-    if (t.authorized === false && t.certDaysLeft != null && t.certDaysLeft >= 0) {
+    if (t.authorized === false && !expired) {
       const mismatch = /ALTNAME|HOSTNAME|IP: /i.test(t.authorizationError ?? "");
       f.push({
         checkId: mismatch ? "tls.hostname_mismatch" : "tls.untrusted",

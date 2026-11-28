@@ -93,8 +93,11 @@ test("web: CSP with unsafe-inline and no nonce, short HSTS, expired and mismatch
     tls: { ...hardened.tls!, authorized: false, authorizationError: "ERR_TLS_CERT_ALTNAME_INVALID", certDaysLeft: 40 },
   });
   assert.deepEqual(r.findings.map((f) => f.checkId).sort(), ["tls.hostname_mismatch", "web.csp_unsafe_inline", "web.hsts_short"]);
-  const expired = evaluateWeb({ ...hardened, tls: { ...hardened.tls!, certDaysLeft: -3, authorized: false, authorizationError: "CERT_HAS_EXPIRED" } });
-  assert.deepEqual(expired.findings.map((f) => [f.checkId, f.severity]), [["tls.cert_expired", "critical"]]);
+  // With verification on, an expired certificate is known by its error code only.
+  const expired = evaluateWeb({ ...hardened, tls: { ...hardened.tls!, certDaysLeft: null, authorized: false, authorizationError: "CERT_HAS_EXPIRED" } });
+  assert.deepEqual(expired.findings.map((f) => [f.checkId, f.severity, f.evidence]), [["tls.cert_expired", "critical", "CERT_HAS_EXPIRED"]]);
+  const selfSigned = evaluateWeb({ ...hardened, tls: { ...hardened.tls!, certDaysLeft: null, authorized: false, authorizationError: "DEPTH_ZERO_SELF_SIGNED_CERT", selfSigned: true } });
+  assert.deepEqual(selfSigned.findings.map((f) => [f.checkId, f.title]), [["tls.untrusted", "Certificat TLS auto-signé"]]);
 });
 
 test("web: a wildcard CORS without credentials is low, not high", () => {

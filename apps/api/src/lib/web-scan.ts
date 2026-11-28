@@ -120,37 +120,65 @@ async function fetchMain(origin: URL, budget: Budget): Promise<HttpObservation |
   return null;
 }
 
-function tlsHandshake(host: string, port: number, opts: { maxVersion?: SecureVersion; minVersion?: SecureVersion } = {}): Promise<{
+/**
+ * Certificate verification failures reported by Node (OpenSSL codes). Such an
+ * error means the TLS handshake itself completed: the protocol was accepted
+ * and the certificate was then refused.
+ */
+const CERT_ERRORS = new Set([
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_UNTRUSTED",
+  "CERT_REVOKED",
+  "CERT_SIGNATURE_FAILURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "HOSTNAME_MISMATCH",
+]);
+
+interface Handshake {
+  /** The server completed a handshake (valid certificate, or one refused after negotiation). */
+  accepted: boolean;
   protocol: string | null;
-  authorized: boolean;
-  error: string | null;
+  /** Certificate verification error code, null when the certificate is valid. */
+  certError: string | null;
+  /** Only available when the certificate is valid (verification is never disabled). */
   cert: PeerCertificate | null;
-} | null> {
+}
+
+/**
+ * One TLS handshake with certificate verification ON (Node's trust store and
+ * hostname check). Nothing is sent over the connection: it is closed as soon
+ * as the handshake ends. An invalid certificate is diagnosed from Node's
+ * error code instead of being accepted.
+ */
+function tlsHandshake(host: string, port: number, opts: { version?: SecureVersion } = {}): Promise<Handshake | null> {
   return new Promise((resolve) => {
+    const legacy = opts.version === "TLSv1" || opts.version === "TLSv1.1";
     const socket = connect({
       host,
       port,
       servername: host,
-      rejectUnauthorized: false,
-      ...(opts.maxVersion ? { maxVersion: opts.maxVersion } : {}),
-      ...(opts.minVersion ? { minVersion: opts.minVersion } : {}),
-      // Allow Node to offer legacy protocols for the probe itself.
-      ...(opts.maxVersion && opts.maxVersion !== "TLSv1.2" && opts.maxVersion !== "TLSv1.3" ? { ciphers: "DEFAULT@SECLEVEL=0" } : {}),
+      ...(opts.version ? { minVersion: opts.version, maxVersion: opts.version } : {}),
+      // Let Node offer the legacy protocol for this probe only.
+      ...(legacy ? { ciphers: "DEFAULT@SECLEVEL=0" } : {}),
       timeout: TIMEOUT_MS,
     });
-    const done = (v: Awaited<ReturnType<typeof tlsHandshake>>) => {
+    const done = (v: Handshake | null) => {
       socket.destroy();
       resolve(v);
     };
     socket.once("secureConnect", () =>
-      done({
-        protocol: socket.getProtocol(),
-        authorized: socket.authorized,
-        error: socket.authorizationError ? String(socket.authorizationError) : null,
-        cert: socket.getPeerCertificate(false) ?? null,
-      }),
+      done({ accepted: true, protocol: socket.getProtocol(), certError: null, cert: socket.getPeerCertificate(false) ?? null }),
     );
-    socket.once("error", () => done(null));
+    socket.once("error", (err: NodeJS.ErrnoException) => {
+      const code = err.code ?? "";
+      done(CERT_ERRORS.has(code) ? { accepted: true, protocol: opts.version ?? null, certError: code, cert: null } : null);
+    });
     socket.once("timeout", () => done(null));
   });
 }
@@ -161,19 +189,20 @@ async function probeTls(origin: URL, budget: Budget): Promise<TlsObservation | n
   const main = await tlsHandshake(origin.hostname, port);
   if (!main) return null;
   await budget.next();
-  const tls10 = (await tlsHandshake(origin.hostname, port, { minVersion: "TLSv1", maxVersion: "TLSv1" }))?.protocol === "TLSv1";
+  const tls10 = (await tlsHandshake(origin.hostname, port, { version: "TLSv1" }))?.accepted === true;
   await budget.next();
-  const tls11 = (await tlsHandshake(origin.hostname, port, { minVersion: "TLSv1.1", maxVersion: "TLSv1.1" }))?.protocol === "TLSv1.1";
+  const tls11 = (await tlsHandshake(origin.hostname, port, { version: "TLSv1.1" }))?.accepted === true;
   const cert = main.cert && Object.keys(main.cert).length ? main.cert : null;
   const validTo = cert?.valid_to ? new Date(cert.valid_to).getTime() : NaN;
   const issuer = cert?.issuer ? (cert.issuer.O ?? cert.issuer.CN ?? null) : null;
   return {
     protocol: main.protocol,
     legacyAccepted: { tls10, tls11 },
-    authorized: main.authorized,
-    authorizationError: main.error,
+    authorized: main.certError === null,
+    authorizationError: main.certError,
+    // Known for a valid certificate; an expired one is reported by its error code.
     certDaysLeft: Number.isFinite(validTo) ? Math.floor((validTo - Date.now()) / 86_400_000) : null,
-    selfSigned: cert ? JSON.stringify(cert.issuer) === JSON.stringify(cert.subject) : null,
+    selfSigned: main.certError ? /SELF_SIGNED/.test(main.certError) : false,
     issuer: typeof issuer === "string" ? issuer : null,
   };
 }
