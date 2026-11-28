@@ -118,7 +118,17 @@ Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plat
   - [ ] Collecte de journaux par l'agent serveur (auth.log, Fail2ban) et connecteurs Okta / Entra ID
   - [ ] Actions sur systèmes tiers (pare-feu, WAF, EDR, IdP) — reportées par principe (§11)
   - [ ] Tests d'intégration détection / conformité sur base réelle
-- [ ] **Phase D — Automatisation avancée** : DAST actif sous approbation, dérive IaC, connecteurs EDR / pare-feu, remédiation automatisée
+- [x] **Phase D — Automatisation avancée** (migration `20261128160000_active_dast_remediation`)
+  - [x] DAST actif léger (GET, marqueurs inertes : XSS réfléchie, erreur SQL, redirection ouverte) ; staging / développement direct, toute autre cible sous approbation à usage unique
+  - [x] Import des rapports OWASP ZAP (JSON) par cible vérifiée → hub
+  - [x] PR de correctif en brouillon pour une dépendance npm vulnérable, sous approbation (permission GitHub « Contents: write » optionnelle)
+  - [x] Détection comportementale déterministe : nouveauté (`novelty`) et pic (`spike`) par rapport à l'historique du groupe, règles BEHAV-001 à 003
+  - [x] Politiques d'admission Kyverno générées depuis les règles Kubernetes
+  - [ ] ZAP exécuté par CodeGate dans un worker isolé (aujourd'hui : rapport importé)
+  - [ ] Dérive IaC ↔ réel (nécessite les connecteurs cloud directs)
+  - [ ] Connecteurs EDR / pare-feu (Fortinet, Palo Alto, pfSense), Bitbucket, Azure DevOps, marketplace — nécessitent des comptes de test
+  - [ ] PR de correctif pour d'autres écosystèmes (PyPI, Maven…) et pour les manifestes hors racine
+  - [ ] Tests d'intégration DAST / ZAP / PR de correctif sur base réelle
 
 ## Reste à faire (post-MVP)
 - [ ] Observabilité (OpenTelemetry, Sentry) — nécessite un compte

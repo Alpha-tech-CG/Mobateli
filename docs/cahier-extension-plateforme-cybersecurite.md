@@ -656,6 +656,9 @@ Les phases du cahier source sont réordonnées : la phase 1 « MVP » est en gra
 6. ABAC par équipe / environnement.
 
 ### Phase D — Automatisation avancée (au fil de l'eau)
+
+> **État (28 nov. 2026)** : livrés — DAST actif léger (GET seulement, marqueurs inertes, approbation hors staging), import des rapports ZAP, PR de correctif de dépendance npm sous approbation, détection comportementale déterministe (nouveauté, pic), politiques d'admission Kyverno. Reportés : ZAP exécuté dans un worker, dérive IaC, connecteurs EDR / pare-feu, Bitbucket / Azure DevOps, marketplace. Voir [`ROADMAP.md`](ROADMAP.md) et [`API.md`](API.md).
+
 DAST actif (ZAP) sous approbation · dérive IaC · Kyverno / admission · connecteurs EDR et pare-feu (Fortinet, Palo Alto, pfSense) · remédiation automatisée sous approbation (PR de correctif générée) · détection comportementale · Bitbucket, Azure DevOps · marketplace de connecteurs.
 
 ---

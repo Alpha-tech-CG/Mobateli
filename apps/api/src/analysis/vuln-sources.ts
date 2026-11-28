@@ -1,3 +1,4 @@
+import { fixVersionFor } from "./remediation.js";
 import { createHash } from "node:crypto";
 import type { Severity } from "@codegate/shared";
 import type { DependencyResult, FindingResult, SecretResult } from "./types.js";
@@ -173,7 +174,7 @@ export function fromCodeAnalysis(
           : "Aucune version corrigée connue : remplacez la dépendance ou isolez son usage."
         : (d.reason ?? "Vérifiez la légitimité du paquet avant de l'utiliser."),
       fixAvailable: fixAvailable ?? null,
-      sourceRef: { ...ref, ecosystem: d.ecosystem, name: d.name, version: d.version, trustScore: d.trustScore },
+      sourceRef: { ...ref, ecosystem: d.ecosystem, name: d.name, version: d.version, trustScore: d.trustScore, fixedVersion: vulnerable ? fixVersionFor(known) : null },
     });
   }
   return items;

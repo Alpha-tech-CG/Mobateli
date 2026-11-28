@@ -7,7 +7,13 @@ import type { Severity } from "@codegate/shared";
  *  - threshold  : ≥ N matching events in a window, per group (IP, account…);
  *  - distinct   : ≥ N distinct values of a field in a window (port scan);
  *  - sequence   : ≥ N events of a first kind, then one of a second kind for
- *                 the same group within the window (brute force then success).
+ *                 the same group within the window (brute force then success);
+ *  - novelty    : behavioural — a value of a field never seen for that group
+ *                 during the baseline (a login from a new address);
+ *  - spike      : behavioural — the count in the window is far above the
+ *                 group's usual count per window over the baseline.
+ * Behavioural rules stay deterministic and explainable: the incident states
+ * the baseline it was compared with.
  * Pure: the caller loads the events and stores the incidents.
  */
 
@@ -41,7 +47,18 @@ export type RuleDefinition =
   | { kind: "single"; match: Match; groupBy?: GroupField[] }
   | { kind: "threshold"; match: Match; count: number; windowMinutes: number; groupBy: GroupField[] }
   | { kind: "distinct"; match: Match; field: DistinctField; count: number; windowMinutes: number; groupBy: GroupField[] }
-  | { kind: "sequence"; first: Match; firstCount: number; then: Match; windowMinutes: number; groupBy: GroupField[] };
+  | { kind: "sequence"; first: Match; firstCount: number; then: Match; windowMinutes: number; groupBy: GroupField[] }
+  | { kind: "novelty"; match: Match; field: DistinctField; windowMinutes: number; baselineDays: number; minBaseline: number; groupBy: GroupField[] }
+  | { kind: "spike"; match: Match; windowMinutes: number; baselineDays: number; factor: number; minCount: number; groupBy: GroupField[] };
+
+export const isBehavioural = (d: RuleDefinition): d is Extract<RuleDefinition, { kind: "novelty" | "spike" }> => d.kind === "novelty" || d.kind === "spike";
+
+export interface EvaluationContext {
+  /** Events before the window, over the rule's baseline (behavioural rules). */
+  baseline?: DetectionEvent[];
+  /** End of the window (defaults to the latest event). */
+  now?: Date;
+}
 
 export interface DetectionRuleSpec {
   code: string;
@@ -117,7 +134,7 @@ function firstDenseWindow(events: DetectionEvent[], count: number, minutes: numb
 
 const describe = (key: string) => (key === "*" ? "" : ` (${key.replace(/\|/g, ", ").replace(/=/g, " ")})`);
 
-export function evaluateRule(rule: DetectionRuleSpec, input: DetectionEvent[]): Detection[] {
+export function evaluateRule(rule: DetectionRuleSpec, input: DetectionEvent[], ctx: EvaluationContext = {}): Detection[] {
   const events = [...input].sort((a, b) => a.eventTime.getTime() - b.eventTime.getTime());
   const d = rule.definition;
   const out: Detection[] = [];
@@ -154,6 +171,36 @@ export function evaluateRule(rule: DetectionRuleSpec, input: DetectionEvent[]): 
     return out;
   }
 
+  if (d.kind === "novelty" || d.kind === "spike") {
+    const end = (ctx.now ?? events[events.length - 1]?.eventTime ?? new Date()).getTime();
+    const start = end - d.windowMinutes * 60_000;
+    const from = start - d.baselineDays * 86_400_000;
+    const current = events.filter((e) => e.eventTime.getTime() > start && e.eventTime.getTime() <= end);
+    const past = byGroup(
+      (ctx.baseline ?? []).filter((e) => e.eventTime.getTime() > from && e.eventTime.getTime() <= start),
+      d.match,
+      d.groupBy,
+    );
+    for (const [key, list] of byGroup(current, d.match, d.groupBy)) {
+      const before = past.get(key) ?? [];
+      if (d.kind === "novelty") {
+        // A group without history (new account) has nothing to compare with.
+        if (before.length < d.minBaseline) continue;
+        const known = new Set(before.map((e) => e[d.field]).filter((v) => v != null).map(String));
+        const fresh = list.filter((e) => e[d.field] != null && !known.has(String(e[d.field])));
+        if (!fresh.length) continue;
+        const values = [...new Set(fresh.map((e) => String(e[d.field])))];
+        push(key, fresh, `${d.field} jamais vu en ${d.baselineDays} j (${before.length} événement(s) de référence) : ${values.slice(0, 5).join(", ")}${describe(key)}`);
+      } else {
+        const windows = (d.baselineDays * 1440) / d.windowMinutes;
+        const usual = before.length / windows;
+        if (list.length < d.minCount || list.length < d.factor * Math.max(usual, 1)) continue;
+        push(key, list, `${list.length} événement(s) « ${list[0]!.eventType} » en ${d.windowMinutes} min, contre ${usual.toFixed(1)} en moyenne sur ${d.baselineDays} j${describe(key)}`);
+      }
+    }
+    return out;
+  }
+
   // sequence
   const span = d.windowMinutes * 60_000;
   const firsts = byGroup(events, d.first, d.groupBy);
@@ -176,6 +223,11 @@ export function evaluateRule(rule: DetectionRuleSpec, input: DetectionEvent[]): 
 /** Longest window a rule needs, to know how far back to load events. */
 export function windowOf(d: RuleDefinition): number {
   return d.kind === "single" ? 60 : d.windowMinutes;
+}
+
+/** Days of history a behavioural rule compares with (0 for the others). */
+export function baselineOf(d: RuleDefinition): number {
+  return isBehavioural(d) ? d.baselineDays : 0;
 }
 
 /** Built-in rules, always available (an organization may switch one off). */
@@ -250,5 +302,29 @@ export const BUILTIN_RULES: DetectionRuleSpec[] = [
     mitre: ["T1098"],
     definition: { kind: "single", match: { eventType: ["role_granted_admin", "user_added_to_admin_group"] }, groupBy: ["userRef"] },
     playbook: "Confirmez la demande d'élévation avec son auteur et son bénéficiaire.",
+  },
+  {
+    code: "BEHAV-001",
+    name: "Connexion réussie depuis une adresse inhabituelle pour ce compte",
+    severity: "low",
+    mitre: ["T1078"],
+    definition: { kind: "novelty", match: { eventType: "authentication_success" }, field: "sourceIp", windowMinutes: 60, baselineDays: 30, minBaseline: 5, groupBy: ["userRef"] },
+    playbook: "Demandez au titulaire s'il s'est bien connecté depuis cette adresse (déplacement, nouveau réseau) ; sinon, révoquez ses sessions et changez ses secrets.",
+  },
+  {
+    code: "BEHAV-002",
+    name: "Accès d'un compte à un hôte qu'il n'utilise jamais",
+    severity: "medium",
+    mitre: ["T1021"],
+    definition: { kind: "novelty", match: { eventType: "authentication_success" }, field: "hostRef", windowMinutes: 60, baselineDays: 30, minBaseline: 10, groupBy: ["userRef"] },
+    playbook: "Un compte qui se connecte à une machine nouvelle peut signaler un déplacement latéral : vérifiez la raison avec son titulaire.",
+  },
+  {
+    code: "BEHAV-003",
+    name: "Pic inhabituel d'échecs d'authentification",
+    severity: "medium",
+    mitre: ["T1110"],
+    definition: { kind: "spike", match: { eventType: "authentication_failed" }, windowMinutes: 60, baselineDays: 14, factor: 5, minCount: 30, groupBy: [] },
+    playbook: "Regardez les adresses et comptes en cause (règles AUTH-002, AUTH-003) : une campagne de force brute ou un service mal configuré.",
   },
 ];

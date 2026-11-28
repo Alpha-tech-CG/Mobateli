@@ -4,7 +4,7 @@ import { notifySlack } from "./notify.js";
 
 const TTL_MS = 24 * 3_600_000;
 
-export type ApprovalKind = "agent_action" | "deployment" | "incident_action";
+export type ApprovalKind = "agent_action" | "deployment" | "incident_action" | "active_scan" | "remediation_pr";
 
 /** Effective status: a pending request past its deadline is expired. */
 export function effectiveStatus(r: { status: string; expiresAt: Date }, now = new Date()): string {
@@ -25,18 +25,21 @@ export async function requestApproval(params: {
   repositoryId?: string | null;
   repositoryName?: string;
   requestedById?: string | null;
+  /** The approval is consumed by its execution (active scan, fix PR). */
+  oneShot?: boolean;
 }): Promise<{ id: string; status: string; expiresAt: Date }> {
   const now = new Date();
   const existing = await prisma.approvalRequest.findFirst({
     where: {
       organizationId: params.organizationId,
       dedupeKey: params.dedupeKey,
-      status: { in: ["pending", "approved"] },
+      status: { in: params.oneShot ? ["pending"] : ["pending", "approved"] },
       expiresAt: { gt: now },
     },
     orderBy: { createdAt: "desc" },
     select: { id: true, status: true, expiresAt: true },
   });
+  // One-shot kinds only reuse a pending request: an approval already used allows nothing more.
   if (existing) return existing;
 
   const created = await prisma.approvalRequest.create({

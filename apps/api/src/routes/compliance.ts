@@ -6,6 +6,7 @@ import { evaluateCompliance } from "../lib/compliance-facts.js";
 import { frameworkById } from "../analysis/compliance.js";
 import { parseProwler, ProwlerFormatError } from "../analysis/prowler.js";
 import { importCloudReport } from "../lib/cloud-import.js";
+import { admissionPolicies, ADMISSION_RULES } from "../analysis/kyverno.js";
 
 /**
  * Compliance Center (extension plateforme §4.8) and the cloud posture import
@@ -90,6 +91,17 @@ export async function complianceRoutes(app: FastifyInstance) {
       return reply.code(204).send();
     },
   );
+
+  // ── Kubernetes admission (phase D): CodeGate's K8s rules as Kyverno policies ──
+  app.get("/api/v1/iac/admission-policies", { preHandler: [app.authenticate] }, async (req, reply) => {
+    const { mode, format } = req.query as { mode?: string; format?: string };
+    if (format === "json") return { policies: ADMISSION_RULES };
+    const yaml = admissionPolicies(mode === "enforce" ? "Enforce" : "Audit");
+    return reply
+      .type("application/yaml; charset=utf-8")
+      .header("content-disposition", 'attachment; filename="codegate-kyverno.yaml"')
+      .send(yaml);
+  });
 
   // ── Cloud posture: Prowler report import ──
   app.post("/api/v1/cloud/prowler-import", { preHandler: [app.authenticate, app.requireRole(...CLOUD)], bodyLimit: 21_000_000 }, async (req, reply) => {

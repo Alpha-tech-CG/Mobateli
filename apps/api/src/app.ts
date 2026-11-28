@@ -120,7 +120,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(findingRoutes);
   await app.register(assetRoutes);
   await app.register(apiKeyRoutes);
-  await app.register(scanTargetRoutes);
+  await app.register(async (instance) => scanTargetRoutes(instance, config));
   await app.register(complianceRoutes);
   await app.register(async (instance) => {
     await detectionRoutes(instance, config);
@@ -134,7 +134,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(governanceRoutes);
   await app.register(settingsRoutes);
   await app.register(privacyRoutes);
-  await app.register(approvalRoutes);
+  await app.register(async (instance) => approvalRoutes(instance, config));
   await app.register(async (instance) => {
     await scanRoutes(instance, config);
   });

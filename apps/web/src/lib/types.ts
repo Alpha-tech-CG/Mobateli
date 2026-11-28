@@ -693,6 +693,8 @@ export interface Vulnerability {
   dueAt: string | null;
   ticketProvider: string | null;
   ticketUrl: string | null;
+  /** Remediation pull request opened by CodeGate (phase D). */
+  fixPrUrl?: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
   resolvedAt: string | null;
@@ -762,6 +764,8 @@ export interface WebFindingRow {
 export interface WebScanDetail {
   id: string;
   status: "queued" | "running" | "done" | "stopped" | "failed";
+  /** passive | active (light DAST, phase D) */
+  mode?: string;
   requests: number;
   score: number | null;
   findings: WebFindingRow[] | null;

@@ -50,7 +50,7 @@ export interface WebObservations {
 
 export interface WebFinding {
   checkId: string;
-  category: "headers" | "cookies" | "cors" | "transport" | "tls" | "exposure" | "disclosure" | "api";
+  category: "headers" | "cookies" | "cors" | "transport" | "tls" | "exposure" | "disclosure" | "api" | "dast";
   severity: Severity;
   title: string;
   detail: string;

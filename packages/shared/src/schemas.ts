@@ -849,6 +849,25 @@ export const ruleDefinitionSchema = z.discriminatedUnion("kind", [
     groupBy: z.array(groupField).max(3),
   }),
   z.object({ kind: z.literal("sequence"), first: eventMatch, firstCount: z.number().int().min(1).max(10_000), then: eventMatch, windowMinutes: minutes, groupBy: z.array(groupField).max(3) }),
+  // Behavioural: compared with the group's own history (≤ 30 days).
+  z.object({
+    kind: z.literal("novelty"),
+    match: eventMatch,
+    field: z.enum(["destinationPort", "destinationIp", "userRef", "hostRef", "sourceIp"]),
+    windowMinutes: minutes,
+    baselineDays: z.number().int().min(1).max(30),
+    minBaseline: z.number().int().min(1).max(10_000),
+    groupBy: z.array(groupField).min(1).max(3),
+  }),
+  z.object({
+    kind: z.literal("spike"),
+    match: eventMatch,
+    windowMinutes: minutes,
+    baselineDays: z.number().int().min(1).max(30),
+    factor: z.number().min(1.5).max(1000),
+    minCount: z.number().int().min(2).max(100_000),
+    groupBy: z.array(groupField).max(3),
+  }),
 ]);
 
 export const createDetectionRuleSchema = z.object({
@@ -902,6 +921,11 @@ export const attestationSchema = z.object({
   team: z.string().trim().max(100).nullable().default(null),
   /** Re-review date; at most 2 years ahead. */
   reviewBy: z.string().datetime().nullable().default(null),
+});
+
+export const zapImportSchema = z.object({
+  /** OWASP ZAP JSON report (traditional-json), 20 MB max. */
+  report: z.string().min(2).max(20_000_000),
 });
 
 export const prowlerImportSchema = z.object({
