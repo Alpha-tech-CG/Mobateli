@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { useConfirm } from "@/components/confirm";
+import { Card, PageHeader, btn } from "@/components/ui";
 
 const inputClass =
   "rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring";
@@ -38,6 +39,7 @@ export default function SsoPage() {
 }
 
 function Sso() {
+  const confirm = useConfirm();
   const session = getSession();
   const canManage = session?.role === "owner" || session?.role === "admin";
   const [status, setStatus] = useState<OidcStatus | null>(null);
@@ -78,7 +80,7 @@ function Sso() {
   }
 
   async function disconnect() {
-    if (!confirm("Désactiver la connexion OIDC ? Les membres devront se connecter par mot de passe ou SAML.")) return;
+    if (!(await confirm({ message: "Désactiver la connexion OIDC ? Les membres devront se connecter par mot de passe ou SAML.", tone: "danger" }))) return;
     try {
       await api("/api/v1/integrations/oidc", { method: "DELETE" });
       setMessage("Connexion OIDC désactivée.");
@@ -90,13 +92,10 @@ function Sso() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Authentification unique (OIDC)</h1>
-        <p className="text-sm text-muted-foreground">
-          Connexion via Google Workspace, Microsoft Entra ID, Okta ou tout fournisseur OpenID Connect. La MFA est alors
-          assurée par votre fournisseur. Le SAML reste disponible dans Intégrations.
-        </p>
-      </header>
+      <PageHeader
+        title="Authentification unique (OIDC)"
+        description={<>Connexion via Google Workspace, Microsoft Entra ID, Okta ou tout fournisseur OpenID Connect. La MFA est alors assurée par votre fournisseur. Le SAML reste disponible dans Intégrations.</>}
+      />
 
       {!canManage ? <Card className="p-4 text-sm text-muted-foreground">Réservé aux rôles Owner et Admin.</Card> : null}
       {message ? <Card className="p-4 text-sm">{message}</Card> : null}
@@ -137,11 +136,11 @@ function Sso() {
                 Créer automatiquement le compte (rôle Developer) à la première connexion d&apos;un membre inconnu
               </label>
               <div className="flex gap-2 md:col-span-2">
-                <button className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">
+                <button className={btn("primary")}>
                   {status.connected ? "Mettre à jour" : "Activer"}
                 </button>
                 {status.connected ? (
-                  <button type="button" onClick={() => void disconnect()} className="rounded-md border border-border px-3 py-2 text-sm text-destructive hover:bg-muted">
+                  <button type="button" onClick={() => void disconnect()} className={btn("danger")}>
                     Désactiver
                   </button>
                 ) : null}

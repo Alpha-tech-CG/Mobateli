@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { ApprovalRow } from "@/lib/types";
 
 const STATUS_STYLE: Record<ApprovalRow["status"], string> = {
@@ -96,15 +96,12 @@ function Approvals() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Approbations</h1>
-        <p className="text-sm text-muted-foreground">
-          Actions sensibles d&apos;agents IA et déploiements en attente d&apos;une décision humaine.
-          Sans réponse sous 24 h, la demande expire et l&apos;action reste bloquée.
-        </p>
-      </header>
+      <PageHeader
+        title="Approbations"
+        description={<>Actions sensibles d&apos;agents IA et déploiements en attente d&apos;une décision humaine. Sans réponse sous 24 h, la demande expire et l&apos;action reste bloquée.</>}
+      />
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
       {notice ? <Card className="p-4 text-sm">{notice}</Card> : null}
 
       <section className="space-y-3">
@@ -132,14 +129,14 @@ function Approvals() {
                 <button
                   type="button"
                   onClick={() => decide(r.id, "approve")}
-                  className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:opacity-90"
+                  className={btn("primary")}
                 >
                   Approuver
                 </button>
                 <button
                   type="button"
                   onClick={() => decide(r.id, "deny")}
-                  className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive hover:bg-muted"
+                  className={btn("danger")}
                 >
                   Refuser
                 </button>
@@ -156,9 +153,9 @@ function Approvals() {
             <table className="w-full min-w-[560px] text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="px-4 py-2 font-medium">Demande</th>
-                  <th className="px-4 py-2 font-medium">Statut</th>
-                  <th className="px-4 py-2 font-medium">Décision</th>
+                  <Th>Demande</Th>
+                  <Th>Statut</Th>
+                  <Th>Décision</Th>
                 </tr>
               </thead>
               <tbody>

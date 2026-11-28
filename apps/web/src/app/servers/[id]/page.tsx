@@ -6,8 +6,9 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, RefreshCw, ShieldCheck, TrendingDown, TrendingUp } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
+import { useConfirm } from "@/components/confirm";
 import { ReportButton } from "@/components/report-button";
-import { Card, SeverityBadge } from "@/components/ui";
+import { Card, SeverityBadge, PageHeader, Button, Notice, Th } from "@/components/ui";
 import { ScoreBadge } from "@/components/score";
 import { AgentInstall } from "@/components/agent-install";
 import type { InfraCategory, ServerDetail, ServerFinding } from "@/lib/types";
@@ -37,6 +38,7 @@ export default function ServerPage() {
 }
 
 function ServerView() {
+  const confirm = useConfirm();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const [server, setServer] = useState<ServerDetail | null>(null);
@@ -56,7 +58,7 @@ function ServerView() {
   }
 
   async function rotate() {
-    if (!confirm("Révoquer le token actuel ? L'agent devra être reconfiguré.")) return;
+    if (!(await confirm({ message: "Révoquer le token actuel ? L'agent devra être reconfiguré.", tone: "danger" }))) return;
     const r = await api<{ agentToken: string }>(`/api/v1/servers/${id}/rotate-token`, {
       method: "POST",
     });
@@ -64,12 +66,12 @@ function ServerView() {
   }
 
   async function remove() {
-    if (!confirm("Retirer ce serveur de CodeGate ? Son historique d'audit sera supprimé.")) return;
+    if (!(await confirm({ message: "Retirer ce serveur de CodeGate ? Son historique d'audit sera supprimé.", tone: "danger" }))) return;
     await api(`/api/v1/servers/${id}`, { method: "DELETE" });
     router.push("/servers");
   }
 
-  if (error) return <Card className="p-4 text-sm text-destructive">{error}</Card>;
+  if (error) return <Notice tone="error">{error}</Notice>;
   if (!server) return <p className="text-sm text-muted-foreground">Chargement…</p>;
 
   const open = server.findings.filter((f) => !f.acceptance);
@@ -90,49 +92,44 @@ function ServerView() {
         <ArrowLeft className="h-4 w-4" /> Serveurs
       </Link>
 
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="flex items-center gap-3 text-xl font-semibold">
+      <PageHeader
+        back={{ href: "/servers", label: "Serveurs" }}
+        title={
+          <>
             {server.name} <ScoreBadge score={server.securityScore} />
-          </h1>
-          <p className="font-mono text-xs text-muted-foreground">
+          </>
+        }
+        description={
+          <span className="font-mono text-xs">
             {server.hostname ?? "agent non installé"}
             {server.os ? ` · ${server.os}` : ""} · {server.environment}
             {server.agentVersion ? ` · agent ${server.agentVersion}` : ""}
             {server.lastReportAt
               ? ` · audité le ${new Date(server.lastReportAt).toLocaleString("fr-FR")}`
               : ""}
-          </p>
-        </div>
-        <div className="flex items-start gap-2">
-          <div className="flex flex-col items-end">
-            <button
-              onClick={rescan}
-              disabled={rescanPending}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted disabled:opacity-60"
-            >
-              <RefreshCw className={`size-4 ${rescanPending ? "animate-spin" : ""}`} aria-hidden />
-              {rescanPending ? "Audit demandé" : "Relancer l'audit"}
-            </button>
-            {rescanPending ? (
-              <span className="mt-1 text-[11px] text-muted-foreground">L&apos;agent le lance d&apos;ici 15 min</span>
-            ) : null}
-          </div>
-          <ReportButton type="server" id={server.id} name={server.name} />
-          <button
-            onClick={rotate}
-            className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted"
-          >
-            Nouveau token
-          </button>
-          <button
-            onClick={remove}
-            className="cursor-pointer rounded-md border border-border px-3 py-2 text-sm text-destructive transition-colors duration-150 hover:bg-muted"
-          >
-            Retirer
-          </button>
-        </div>
-      </header>
+          </span>
+        }
+        actions={
+          <>
+            <div className="flex flex-col items-end">
+              <Button variant="secondary" onClick={() => void rescan()} disabled={rescanPending}>
+                <RefreshCw className={`size-4 ${rescanPending ? "animate-spin" : ""}`} aria-hidden />
+                {rescanPending ? "Audit demandé" : "Relancer l'audit"}
+              </Button>
+              {rescanPending ? (
+                <span className="mt-1 text-[11px] text-muted-foreground">L&apos;agent le lance d&apos;ici 15 min</span>
+              ) : null}
+            </div>
+            <ReportButton type="server" id={server.id} name={server.name} />
+            <Button variant="secondary" onClick={() => void rotate()}>
+              Nouveau token
+            </Button>
+            <Button variant="danger" onClick={() => void remove()}>
+              Retirer
+            </Button>
+          </>
+        }
+      />
 
       {token ? (
         <Card className="p-4">
@@ -221,9 +218,9 @@ function ServerView() {
           <table className="w-full min-w-[560px] text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th className="px-4 py-2 font-medium">Port</th>
-                    <th className="px-4 py-2 font-medium">Adresse</th>
-                    <th className="px-4 py-2 font-medium">Processus</th>
+                    <Th>Port</Th>
+                    <Th>Adresse</Th>
+                    <Th>Processus</Th>
                   </tr>
                 </thead>
                 <tbody>

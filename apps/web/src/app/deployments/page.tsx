@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, Notice, Th } from "@/components/ui";
 import type { DeployCheckRow, DeployDecision } from "@/lib/types";
 
 const DECISION_STYLE: Record<DeployDecision, string> = {
@@ -35,26 +35,24 @@ function Deployments() {
 
   return (
     <div>
-      <header className="mb-6">
-        <h1 className="text-xl font-semibold">Déploiements</h1>
-        <p className="text-sm text-muted-foreground">
-          Contrôle de sécurité avant chaque déploiement Vercel.
-        </p>
-      </header>
+      <PageHeader
+        title="Déploiements"
+        description={<>Contrôle de sécurité avant chaque déploiement Vercel.</>}
+      />
 
       {error ? (
-        <Card className="p-4 text-sm text-destructive">{error}</Card>
+        <Notice tone="error">{error}</Notice>
       ) : (
         <Card>
           <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Dépôt</th>
-                <th className="px-4 py-2 font-medium">Cible</th>
-                <th className="px-4 py-2 font-medium">Décision</th>
-                <th className="px-4 py-2 font-medium">Motif</th>
-                <th className="px-4 py-2 font-medium">Date</th>
+                <Th>Dépôt</Th>
+                <Th>Cible</Th>
+                <Th>Décision</Th>
+                <Th>Motif</Th>
+                <Th>Date</Th>
               </tr>
             </thead>
             <tbody>

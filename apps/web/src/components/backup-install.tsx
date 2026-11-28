@@ -72,7 +72,7 @@ function CodeBlock({ text }: { text: string }) {
           void navigator.clipboard.writeText(text).then(() => {
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
-          });
+          }).catch(() => undefined); // clipboard refused: the text stays selectable
         }}
         className="absolute right-2 top-2 cursor-pointer rounded p-1 text-muted-foreground hover:bg-background hover:text-foreground"
       >

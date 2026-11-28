@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, Notice, Th } from "@/components/ui";
 import type { Repository } from "@/lib/types";
 
 export default function RepositoriesPage() {
@@ -56,12 +56,10 @@ function Repositories() {
 
   return (
     <div>
-      <header className="mb-6">
-        <h1 className="text-xl font-semibold">Dépôts</h1>
-        <p className="text-sm text-muted-foreground">
-          Choisissez pour chaque dépôt si CodeGate observe, avertit ou bloque.
-        </p>
-      </header>
+      <PageHeader
+        title="Dépôts"
+        description={<>Choisissez pour chaque dépôt si CodeGate observe, avertit ou bloque.</>}
+      />
 
       <Card className="mb-4 p-4 text-xs text-muted-foreground">
         <ul className="space-y-1">
@@ -78,16 +76,16 @@ function Repositories() {
           {msg}
         </p>
       ) : null}
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <Card>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Dépôt</th>
-                <th className="px-4 py-2 font-medium">Fournisseur</th>
-                <th className="px-4 py-2 font-medium">Protection</th>
+                <Th>Dépôt</Th>
+                <Th>Fournisseur</Th>
+                <Th>Protection</Th>
               </tr>
             </thead>
             <tbody>

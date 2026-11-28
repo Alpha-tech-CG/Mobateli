@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
+import { useConfirm } from "@/components/confirm";
 import { ReportButton } from "@/components/report-button";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, Notice } from "@/components/ui";
 import type {
   BruteForcePolicy,
   BruteForceResult,
@@ -55,30 +56,29 @@ function BruteForce() {
   const [policies, setPolicies] = useState<BruteForcePolicy[]>([]);
   const [targets, setTargets] = useState<BruteForceTarget[]>([]);
   const [tests, setTests] = useState<BruteForceTestRow[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     void api<{ policies: BruteForcePolicy[] }>("/api/v1/bruteforce/policies").then((r) =>
       setPolicies(r.policies),
-    );
+    ).catch(() => setLoadError("Chargement impossible. Réessayez dans un instant."));
     void api<{ targets: BruteForceTarget[] }>("/api/v1/bruteforce/targets").then((r) =>
       setTargets(r.targets),
-    );
+    ).catch(() => setLoadError("Chargement impossible. Réessayez dans un instant."));
     void api<{ tests: BruteForceTestRow[] }>("/api/v1/bruteforce/tests").then((r) =>
       setTests(r.tests),
-    );
+    ).catch(() => setLoadError("Chargement impossible. Réessayez dans un instant."));
   }, []);
   useEffect(load, [load]);
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">BruteForce Shield</h1>
-        <p className="text-sm text-muted-foreground">
-          Vérifiez que vos endpoints de connexion résistent aux tentatives répétées. Tests
-          uniquement sur des domaines dont vous avez prouvé la propriété, avec un compte de test,
-          en faible volume (20 requêtes maximum).
-        </p>
-      </header>
+      <PageHeader
+        title="BruteForce Shield"
+        description={<>Vérifiez que vos endpoints de connexion résistent aux tentatives répétées. Tests uniquement sur des domaines dont vous avez prouvé la propriété, avec un compte de test, en faible volume (20 requêtes maximum).</>}
+      />
+
+      {loadError ? <Notice tone="error">{loadError}</Notice> : null}
 
       <Card className="p-4 text-sm">
         <p className="font-medium">Votre accès à CodeGate est protégé</p>
@@ -345,6 +345,7 @@ function Evidence({ test }: { test: BruteForceTestRow }) {
 // ── Cibles ──
 
 function Targets({ targets, onChange }: { targets: BruteForceTarget[]; onChange: () => void }) {
+  const confirm = useConfirm();
   const [form, setForm] = useState({ name: "", origin: "https://", environment: "staging" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -375,7 +376,7 @@ function Targets({ targets, onChange }: { targets: BruteForceTarget[]; onChange:
   }
 
   async function remove(id: string) {
-    if (!confirm("Retirer cette cible et ses résultats ?")) return;
+    if (!(await confirm({ message: "Retirer cette cible et ses résultats ?", tone: "danger" }))) return;
     await api(`/api/v1/bruteforce/targets/${id}`, { method: "DELETE" });
     onChange();
   }

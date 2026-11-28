@@ -6,9 +6,10 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { api, ApiError, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
+import { useConfirm } from "@/components/confirm";
 import { ReportButton } from "@/components/report-button";
 import { FindingCard, type FindingVerdict } from "@/components/finding-card";
-import { Card, StatusBadge } from "@/components/ui";
+import { Card, StatusBadge, PageHeader, Button, Notice } from "@/components/ui";
 import type { Finding, LastAnalysis, PullRequestDetail, RevocationGuide, SecretFinding } from "@/lib/types";
 
 export default function PullRequestDetailPage() {
@@ -120,7 +121,7 @@ function Detail() {
     }
   }
 
-  if (error) return <Card className="p-4 text-sm text-destructive">{error}</Card>;
+  if (error) return <Notice tone="error">{error}</Notice>;
   if (!pr) return <p className="text-sm text-muted-foreground">Chargement…</p>;
 
   return (
@@ -132,34 +133,35 @@ function Detail() {
         <ArrowLeft className="size-4" aria-hidden /> Pull requests
       </Link>
 
-      <header className="mb-6 flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold">
+      <PageHeader
+        back={{ href: "/pull-requests", label: "Pull requests" }}
+        title={
+          <span>
             <span className="font-mono text-muted-foreground">#{pr.number}</span> {pr.title}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
+          </span>
+        }
+        description={
+          <>
             <span className="font-mono">{pr.repository.name}</span> · {pr.author}
             {pr.aiGenerated ? " · généré par IA" : ""} · protection{" "}
             {pr.repository.protectionLevel}
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="text-right">
-            <p className="font-mono text-2xl font-semibold">{pr.riskScore ?? "—"}</p>
-            <p className="text-xs text-muted-foreground">risque / 100</p>
-          </div>
-          <StatusBadge status={pr.status} />
-          <ReportButton type="pull-request" id={pr.id} name={`${pr.repository.name}-pr-${pr.number}`} />
-          <button
-            onClick={rescan}
-            disabled={rescanning}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted disabled:opacity-50"
-          >
-            <RefreshCw className={`size-4 ${rescanning ? "animate-spin" : ""}`} aria-hidden />
-            Réanalyser
-          </button>
-        </div>
-      </header>
+          </>
+        }
+        actions={
+          <>
+            <div className="mr-1 text-right">
+              <p className="font-mono text-2xl font-semibold">{pr.riskScore ?? "—"}</p>
+              <p className="text-xs text-muted-foreground">risque / 100</p>
+            </div>
+            <StatusBadge status={pr.status} />
+            <ReportButton type="pull-request" id={pr.id} name={`${pr.repository.name}-pr-${pr.number}`} />
+            <Button variant="secondary" onClick={() => void rescan()} disabled={rescanning}>
+              <RefreshCw className={`size-4 ${rescanning ? "animate-spin" : ""}`} aria-hidden />
+              Réanalyser
+            </Button>
+          </>
+        }
+      />
 
       <AnalysisCoverage last={lastAnalysis} />
 
@@ -326,6 +328,7 @@ function Empty({ children }: { children: React.ReactNode }) {
 
 /** A detected secret with its guided revocation (US03). */
 function SecretRow({ secret, onChange }: { secret: SecretFinding; onChange: () => void }) {
+  const confirm = useConfirm();
   const [guide, setGuide] = useState<RevocationGuide | null>(null);
   const [error, setError] = useState<string | null>(null);
   const revoked = Boolean(secret.revokedAt) || secret.status === "resolved";
@@ -341,7 +344,7 @@ function SecretRow({ secret, onChange }: { secret: SecretFinding; onChange: () =
   }
 
   async function markRevoked() {
-    if (!confirm("Confirmez-vous que la clé a été révoquée chez le fournisseur ?")) return;
+    if (!(await confirm({ message: "Confirmez-vous que la clé a été révoquée chez le fournisseur ?" }))) return;
     try {
       await api(`/api/v1/secrets/${secret.id}/revoked`, { method: "POST" });
       onChange();

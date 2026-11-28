@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { useConfirm } from "@/components/confirm";
+import { Card, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { ApiKeyRow } from "@/lib/types";
 import { formatDate } from "@/lib/hub-labels";
 
@@ -19,6 +20,7 @@ export default function ApiKeysPage() {
 }
 
 function ApiKeys() {
+  const confirm = useConfirm();
   const session = getSession();
   const canManage = session?.role === "owner" || session?.role === "admin";
   const [keys, setKeys] = useState<ApiKeyRow[]>([]);
@@ -55,7 +57,7 @@ function ApiKeys() {
   }
 
   async function revoke(id: string) {
-    if (!confirm("Révoquer cette clé ? Les intégrations qui l'utilisent cesseront de fonctionner immédiatement.")) return;
+    if (!(await confirm({ message: "Révoquer cette clé ? Les intégrations qui l'utilisent cesseront de fonctionner immédiatement.", tone: "danger" }))) return;
     try {
       await api(`/api/v1/api-keys/${id}`, { method: "DELETE" });
       load();
@@ -66,17 +68,13 @@ function ApiKeys() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Clés d&apos;API</h1>
-        <p className="text-sm text-muted-foreground">
-          Pour vos exports et intégrations. Une clé <strong>lecture</strong> agit comme un Viewer ; une clé{" "}
-          <strong>écriture</strong> comme un Security Manager (triage, actifs). Aucune clé ne peut gérer les membres, les
-          connecteurs ou d&apos;autres clés. Envoyez-la dans l&apos;en-tête <code>Authorization: Bearer cgk_…</code>.
-        </p>
-      </header>
+      <PageHeader
+        title="Clés d'API"
+        description={<>Pour vos exports et intégrations. Une clé <strong>lecture</strong> agit comme un Viewer ; une clé{" "} <strong>écriture</strong> comme un Security Manager (triage, actifs). Aucune clé ne peut gérer les membres, les connecteurs ou d&apos;autres clés. Envoyez-la dans l&apos;en-tête <code>Authorization: Bearer cgk_…</code>.</>}
+      />
 
       {!canManage ? <Card className="p-4 text-sm text-muted-foreground">Réservé aux rôles Owner et Admin.</Card> : null}
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       {created ? (
         <Card className="space-y-2 border-warning p-4">
@@ -109,7 +107,7 @@ function ApiKeys() {
                 <option value="never">Jamais (déconseillé)</option>
               </select>
             </label>
-            <button className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">Créer la clé</button>
+            <button className={btn("primary")}>Créer la clé</button>
           </form>
         </Card>
       ) : null}
@@ -119,11 +117,11 @@ function ApiKeys() {
           <table className="w-full text-sm">
             <thead className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="px-4 py-2">Nom</th>
-                <th className="px-4 py-2">Clé</th>
-                <th className="px-4 py-2">Droits</th>
-                <th className="px-4 py-2">Expire</th>
-                <th className="px-4 py-2">Dernier usage</th>
+                <Th>Nom</Th>
+                <Th>Clé</Th>
+                <Th>Droits</Th>
+                <Th>Expire</Th>
+                <Th>Dernier usage</Th>
                 <th className="px-4 py-2" />
               </tr>
             </thead>

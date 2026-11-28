@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type {
   AgentDecision,
   AgentPermission,
@@ -62,17 +62,13 @@ function AgentGuard() {
 
   return (
     <div>
-      <header className="mb-6 flex items-center gap-3">
-        <ShieldAlert className="size-6 text-primary" aria-hidden />
-        <div>
-          <h1 className="text-xl font-semibold">Agent Guard</h1>
-          <p className="text-sm text-muted-foreground">
-            Ce qu&apos;un agent IA peut faire sur ce dépôt — secrets jamais modifiables.
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        icon={<ShieldAlert className="size-6" aria-hidden />}
+        title="Agent Guard"
+        description={<>Ce qu&apos;un agent IA peut faire sur ce dépôt — secrets jamais modifiables.</>}
+      />
 
-      {error ? <Card className="mb-4 p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       <div className="mb-4">
         <label className="text-xs font-medium text-muted-foreground">Dépôt</label>
@@ -94,10 +90,10 @@ function AgentGuard() {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs text-muted-foreground">
-              <th className="px-4 py-2 font-medium">Permission</th>
-              <th className="px-4 py-2 font-medium">Décision</th>
-              <th className="px-4 py-2 font-medium">Liste blanche</th>
-              <th className="px-4 py-2 font-medium">Source</th>
+              <Th>Permission</Th>
+              <Th>Décision</Th>
+              <Th>Liste blanche</Th>
+              <Th>Source</Th>
             </tr>
           </thead>
           <tbody>
@@ -173,7 +169,7 @@ function PolicyRow({
           <button
             onClick={save}
             disabled={busy}
-            className="cursor-pointer rounded-md bg-primary px-2 py-1 text-xs font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+            className={btn("primary", "sm")}
           >
             {busy ? "…" : "Enregistrer"}
           </button>
@@ -249,7 +245,7 @@ function Simulator({ repoId }: { repoId: string }) {
           <button
             onClick={run}
             disabled={busy}
-            className="cursor-pointer rounded-md bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+            className={btn("primary")}
           >
             {busy ? "…" : "Tester"}
           </button>

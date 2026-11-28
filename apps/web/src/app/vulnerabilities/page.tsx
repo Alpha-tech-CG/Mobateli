@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, apiDownload, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, KpiCard, SeverityBadge } from "@/components/ui";
+import { Card, KpiCard, SeverityBadge, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { MemberRow, Severity, SlaPolicy, Vulnerability, VulnStatus, VulnSummary } from "@/lib/types";
 import { formatDate, isOverdue, VULN_SOURCE_LABEL, VULN_STATUS_LABEL } from "@/lib/hub-labels";
 
@@ -124,16 +124,12 @@ function Hub() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold">Vulnérabilités</h1>
-        <p className="text-sm text-muted-foreground">
-          Tous les constats de CodeGate — pull requests, analyses de dépôts, serveurs et sauvegardes — regroupés,
-          sans doublon, et triés par priorité réelle : sévérité, exploitation connue (EPSS, CISA KEV), exposition à
-          Internet et importance de l&apos;actif.
-        </p>
-      </header>
+      <PageHeader
+        title="Vulnérabilités"
+        description={<>Tous les constats de CodeGate — pull requests, analyses de dépôts, serveurs et sauvegardes — regroupés, sans doublon, et triés par priorité réelle : sévérité, exploitation connue (EPSS, CISA KEV), exposition à Internet et importance de l&apos;actif.</>}
+      />
 
-      {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       {summary ? (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -175,13 +171,13 @@ function Hub() {
         <div className="flex gap-2 pb-0.5">
           <button
             onClick={() => void apiDownload(`/api/v1/vulnerabilities/export?${query}&format=xlsx`, null, "codegate-vulnerabilites.xlsx").catch(() => setError("Export impossible."))}
-            className="rounded-md border border-border px-3 py-2 text-xs font-medium hover:bg-muted"
+            className={btn("secondary", "sm")}
           >
             Excel
           </button>
           <button
             onClick={() => void apiDownload(`/api/v1/vulnerabilities/export?${query}&format=csv`, null, "codegate-vulnerabilites.csv").catch(() => setError("Export impossible."))}
-            className="rounded-md border border-border px-3 py-2 text-xs font-medium hover:bg-muted"
+            className={btn("secondary", "sm")}
           >
             CSV
           </button>
@@ -204,12 +200,12 @@ function Hub() {
           <table className="w-full text-sm">
             <thead className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="px-4 py-2">Priorité</th>
-                <th className="px-4 py-2">Vulnérabilité</th>
-                <th className="px-4 py-2">Actif</th>
-                <th className="px-4 py-2">Responsable</th>
-                <th className="px-4 py-2">Échéance</th>
-                <th className="px-4 py-2">Statut</th>
+                <Th>Priorité</Th>
+                <Th>Vulnérabilité</Th>
+                <Th>Actif</Th>
+                <Th>Responsable</Th>
+                <Th>Échéance</Th>
+                <Th>Statut</Th>
               </tr>
             </thead>
             <tbody>
@@ -522,7 +518,7 @@ function Action({ children, onClick, disabled }: { children: React.ReactNode; on
     <button
       onClick={onClick}
       disabled={disabled}
-      className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
+      className={btn("secondary", "sm")}
     >
       {children}
     </button>
@@ -580,7 +576,7 @@ function SlaEditor({ onSaved }: { onSaved: () => void }) {
           </label>
         ))}
       </div>
-      <button onClick={() => void save()} className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">
+      <button onClick={() => void save()} className={btn("primary")}>
         Enregistrer
       </button>
       {message ? <p className="text-xs text-muted-foreground">{message}</p> : null}

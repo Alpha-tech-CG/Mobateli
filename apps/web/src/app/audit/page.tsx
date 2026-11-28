@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Download, FileSignature } from "lucide-react";
 import { api, apiDownload } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card } from "@/components/ui";
+import { Card, PageHeader, Button, Notice, Th } from "@/components/ui";
 import type { AuditEvent } from "@/lib/types";
 
 interface IssuedReport {
@@ -67,29 +67,23 @@ function Audit() {
 
   return (
     <div>
-      <header className="mb-6 flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold">Audit & conformité</h1>
-          <p className="text-sm text-muted-foreground">
-            Journal immuable des décisions. Exportez le dossier de preuves.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          {(["json", "csv", "pdf"] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => exportAs(f)}
-              disabled={busy !== null}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm transition-colors duration-150 hover:bg-muted disabled:opacity-50"
-            >
-              {f === "pdf" ? <FileSignature className="size-4" aria-hidden /> : <Download className="size-4" aria-hidden />}
-              {busy === f ? "…" : f === "pdf" ? "Rapport PDF signé" : f.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      </header>
+      <PageHeader
+        title="Audit"
+        description="Journal immuable des décisions. Exportez le dossier de preuves."
+        actions={(["json", "csv", "pdf"] as const).map((f) => (
+          <Button
+            key={f}
+            variant={f === "pdf" ? "primary" : "secondary"}
+            onClick={() => void exportAs(f)}
+            disabled={busy !== null}
+          >
+            {f === "pdf" ? <FileSignature className="size-4" aria-hidden /> : <Download className="size-4" aria-hidden />}
+            {busy === f ? "…" : f === "pdf" ? "Rapport PDF signé" : f.toUpperCase()}
+          </Button>
+        ))}
+      />
 
-      {error ? <Card className="mb-4 p-4 text-sm text-destructive">{error}</Card> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       {reports.length ? (
         <section className="mb-6">
@@ -119,10 +113,10 @@ function Audit() {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs text-muted-foreground">
-              <th className="px-4 py-2 font-medium">Horodatage</th>
-              <th className="px-4 py-2 font-medium">Acteur</th>
-              <th className="px-4 py-2 font-medium">Action</th>
-              <th className="px-4 py-2 font-medium">Ressource</th>
+              <Th>Horodatage</Th>
+              <Th>Acteur</Th>
+              <Th>Action</Th>
+              <Th>Ressource</Th>
             </tr>
           </thead>
           <tbody>

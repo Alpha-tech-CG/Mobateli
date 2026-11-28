@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
-import { Card, KpiCard } from "@/components/ui";
+import { useConfirm } from "@/components/confirm";
+import { Card, KpiCard, PageHeader, Notice, Th } from "@/components/ui";
 import type { Member, Organization, Policy, RuleQualityReport } from "@/lib/types";
 
 export default function OverviewPage() {
@@ -15,6 +16,7 @@ export default function OverviewPage() {
 }
 
 function Overview() {
+  const confirm = useConfirm();
   const [org, setOrg] = useState<Organization | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [policies, setPolicies] = useState<Policy[]>([]);
@@ -25,7 +27,7 @@ function Overview() {
   );
 
   async function resetPassword(m: Member) {
-    if (!window.confirm(`Réinitialiser le mot de passe de ${m.email} ?`)) return;
+    if (!(await confirm({ message: `Réinitialiser le mot de passe de ${m.email} ?`, tone: "danger" }))) return;
     try {
       const r = await api<{ tempPassword: string }>(
         `/api/v1/organization/members/${m.id}/reset-password`,
@@ -57,15 +59,13 @@ function Overview() {
 
   return (
     <div>
-      <header className="mb-6">
-        <h1 className="text-xl font-semibold">Vue d'ensemble</h1>
-        <p className="text-sm text-muted-foreground">
-          {org ? org.name : "Chargement…"} · hébergement {org?.region.toUpperCase() ?? "—"}
-        </p>
-      </header>
+      <PageHeader
+        title="Vue d'ensemble"
+        description={<>{org ? org.name : "Chargement…"} · hébergement {org?.region.toUpperCase() ?? "—"}</>}
+      />
 
       {error ? (
-        <Card className="p-4 text-sm text-destructive">{error}</Card>
+        <Notice tone="error">{error}</Notice>
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -91,11 +91,11 @@ function Overview() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="px-4 py-2 font-medium">Règle</th>
-                  <th className="px-4 py-2 font-medium">Alertes</th>
-                  <th className="px-4 py-2 font-medium">Fausses</th>
-                  <th className="px-4 py-2 font-medium">Confirmées</th>
-                  <th className="px-4 py-2 font-medium">Taux de fausses</th>
+                  <Th>Règle</Th>
+                  <Th>Alertes</Th>
+                  <Th>Fausses</Th>
+                  <Th>Confirmées</Th>
+                  <Th>Taux de fausses</Th>
                 </tr>
               </thead>
               <tbody>
@@ -146,9 +146,9 @@ function Overview() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="px-4 py-2 font-medium">Email</th>
-                  <th className="px-4 py-2 font-medium">Rôle</th>
-                  <th className="px-4 py-2 font-medium">MFA</th>
+                  <Th>Email</Th>
+                  <Th>Rôle</Th>
+                  <Th>MFA</Th>
                   <th className="px-4 py-2 font-medium">
                     <span className="sr-only">Actions</span>
                   </th>
