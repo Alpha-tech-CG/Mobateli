@@ -263,6 +263,38 @@ Chaque dépôt, serveur (et ses conteneurs / services en écoute), cible web vé
 
 Utilisation : `Authorization: Bearer cgk_…`. Une clé `read` agit comme `viewer`, une clé `write` comme `security_manager` ; aucune n'est owner/admin (pas de gestion des membres, connecteurs ou clés). Clé inconnue, expirée ou révoquée ⇒ `401 invalid_api_key`.
 
+## Web Shield — applications web et API (extension plateforme §4.3, phase B)
+
+Contrôle **passif** d'origines HTTPS dont la propriété est prouvée (même preuve que BruteForce Shield : TXT `_codegate-verification.<hôte>` ou fichier `/.well-known/codegate-verification.txt` ; une origine déjà prouvée pour BruteForce Shield l'est d'office). Garde-fous : HTTPS et adresses publiques uniquement (pas de SSRF), aucune redirection suivie hors de l'origine, budget de requêtes (15–100, 40 par défaut), 200 ms entre deux requêtes, User-Agent identifiable, fenêtre horaire UTC optionnelle, arrêt pris en compte avant la requête suivante.
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/scan-targets` | tous | Cibles, état de vérification, dernier scan |
+| POST | `/api/v1/scan-targets` | owner/admin/security_manager/devops | `{ name, origin (https://hôte[:port]), environment, openapiPath?, windowStartHour?, windowEndHour?, maxRequests? }` |
+| PATCH / DELETE | `/api/v1/scan-targets/:id` | gestion | Réglages / retrait (résultats et actif supprimés) |
+| POST | `/api/v1/scan-targets/:id/verify` | gestion | Vérifie la preuve de propriété |
+| POST | `/api/v1/scan-targets/:id/scans` | gestion | Lance un scan (`409 target_not_verified`, `outside_scan_window`, `scan_in_progress`) |
+| GET | `/api/v1/web-scans/:id`, `/api/v1/scan-targets/:id/scans` | tous | Statut, requêtes envoyées, score, constats |
+| POST | `/api/v1/web-scans/:id/stop` | gestion | Arrêt immédiat |
+| POST | `/api/v1/scan-targets/:id/discover` | gestion | Sous-domaines de l'hôte vérifié depuis Certificate Transparency (crt.sh) → actifs `domain` enfants, marqués non vérifiés, jamais contactés |
+| POST | `/api/v1/openapi/analyze` | tous | `{ document }` (OpenAPI 3 / Swagger 2 en JSON, 2 Mo) → opérations sans authentification, écritures anonymes, routes d'administration exposées, serveurs HTTP, clé d'API en query, Basic, flux implicite, champs sans `maxLength`. Rien n'est appelé ni conservé |
+
+Contrôles : CSP absente ou `unsafe-inline` sans nonce, HSTS absent ou court, `nosniff`, clickjacking (ni X-Frame-Options ni `frame-ancestors`), Referrer-Policy, version divulguée (`Server`, `X-Powered-By`), cookies sans `Secure` / `HttpOnly` / `SameSite`, CORS qui reflète une origine étrangère (avec ou sans identifiants), HTTP sans redirection HTTPS, certificat expiré / proche de l'expiration / non reconnu / pour un autre nom, TLS 1.0 / 1.1 acceptés, fichiers sensibles exposés (`.env`, `.git`, dumps SQL, `config.yml`, `wp-config.php.bak`, `server-status`, `phpinfo.php`, `.DS_Store`) reconnus à leur contenu (une page 200 générique n'est pas un fichier exposé). Un scan complet alimente le Vulnerability Hub (origine `web`).
+
+## Infrastructure as Code (extension plateforme §4.5, phase B)
+
+Règles appliquées aux PR et aux analyses de dépôt (moteur `config`) : Terraform, manifestes Kubernetes et templates Helm, CloudFormation — `IAC_OPEN_ADMIN_PORT` (0.0.0.0/0 sur SSH, RDP, bases, Docker, kubelet… — le port est cherché dans le même bloc), `IAC_OPEN_INGRESS`, `IAC_PUBLIC_BUCKET`, `IAC_PUBLIC_ACCESS_BLOCK_DISABLED`, `IAC_UNENCRYPTED_STORAGE`, `IAC_PUBLIC_DATABASE`, `IAC_IAM_WILDCARD_ACTION`, `IAC_PUBLIC_PRINCIPAL`, `IAC_HARDCODED_SECRET`, `IAC_IMDSV1_ALLOWED`, `K8S_PRIVILEGED_CONTAINER`, `K8S_ALLOW_PRIVILEGE_ESCALATION`, `K8S_HOST_NAMESPACE`, `K8S_HOSTPATH_MOUNT`, `K8S_RUN_AS_ROOT`, `K8S_DANGEROUS_CAPABILITY`, `K8S_UNPINNED_IMAGE`, `K8S_SECRET_IN_ENV_VALUE`, `K8S_CLUSTER_ADMIN_BINDING`.
+
+## SSO OpenID Connect (extension plateforme §8.2)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET / PUT / DELETE | `/api/v1/integrations/oidc` | owner/admin | `{ issuer, clientId, clientSecret, allowedDomains[], jitProvisioning }` — découverte vérifiée à l'enregistrement, secret chiffré |
+| GET | `/oidc/:orgId/login` | public | Redirection vers le fournisseur (code + PKCE S256, `state` chiffré, cookie lié au navigateur, 10 min) |
+| GET | `/oidc/:orgId/callback` | public | Vérifie l'ID token (signature JWKS RS256/PS256/ES256 — jamais `none` ni HMAC —, émetteur, audience, expiration, nonce, e-mail vérifié, domaine autorisé), puis redirige vers `/login#sso_token=…` (fragment, jamais envoyé à un serveur) ; échec → `/login#sso_error=<code>` |
+
+**Rôle `devops`** : gère les actifs et les cibles web, traite les vulnérabilités (statut, responsable, tickets) ; n'accepte pas de risque et n'écarte pas de faux positif (réservé owner/admin/security_manager).
+
 ## Webhooks
 
 | Méthode | Route | Signature | Description |
@@ -275,5 +307,5 @@ Les deux webhooks vérifient la signature, sont **idempotents** (le verrou de li
 
 ## Événements d'audit (actions)
 
-`org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `member.invited`, `policy.created`, `pr.opened`, `pr.analyzed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `audit.exported`, `server.connected`/`_token_rotated`/`_removed`/`_scanned`, `auth.lockout`, `bruteforce.policy_saved`/`target_added`/`target_verified`/`test_run`, `finding.<statut>`, `integration.github_connected`/`_disconnected`, `security.prompt_injection_detected`, `platform.github_app_created`, `approval.requested`/`approved`/`denied`, `member.role_changed`/`deactivated`/`reactivated`, `secret.revoked`, `integration.gitlab_api_configured`, `org.data_exported`, `user.erased`, `backup.missing`, `server.agent_silent`, `remediation.done`/`canceled`, `integration.linear_webhook_configured`, `backup.job_created`/`_removed`/`token_rotated`/`run_reported`/`integrity_ok`/`integrity_mismatch`/`restore_success`/`restore_failed`, `asset.created`/`updated`/`imported`/`deleted`, `vulnerability.updated`/`bulk_updated`/`sla_breached`, `sla.updated`, `api_key.created`/`revoked`.
+`org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `member.invited`, `policy.created`, `pr.opened`, `pr.analyzed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `audit.exported`, `server.connected`/`_token_rotated`/`_removed`/`_scanned`, `auth.lockout`, `bruteforce.policy_saved`/`target_added`/`target_verified`/`test_run`, `finding.<statut>`, `integration.github_connected`/`_disconnected`, `security.prompt_injection_detected`, `platform.github_app_created`, `approval.requested`/`approved`/`denied`, `member.role_changed`/`deactivated`/`reactivated`, `secret.revoked`, `integration.gitlab_api_configured`, `org.data_exported`, `user.erased`, `backup.missing`, `server.agent_silent`, `remediation.done`/`canceled`, `integration.linear_webhook_configured`, `backup.job_created`/`_removed`/`token_rotated`/`run_reported`/`integrity_ok`/`integrity_mismatch`/`restore_success`/`restore_failed`, `asset.created`/`updated`/`imported`/`deleted`, `vulnerability.updated`/`bulk_updated`/`sla_breached`, `sla.updated`, `api_key.created`/`revoked`, `scan_target.created`/`updated`/`removed`/`verified`/`subdomains_discovered`, `web_scan.started`/`done`/`stopped`/`failed`/`stop_requested`, `integration.oidc_connected`/`_disconnected`, `auth.oidc_login`/`oidc_refused`.
 `org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `auth.password_changed`, `member.invited`, `member.password_reset`, `policy.created`, `pr.opened`, `pr.analyzed` (métadonnées `engines`), `pr.analysis_unavailable`, `pr.analysis_failed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{github,linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `integration.github_link_refused`, `settings.analysis_updated`, `repository.settings_updated`, `audit.exported`.

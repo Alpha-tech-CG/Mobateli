@@ -1,5 +1,5 @@
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
-export type Role = "owner" | "admin" | "security_manager" | "developer" | "auditor" | "viewer";
+export type Role = "owner" | "admin" | "security_manager" | "devops" | "developer" | "auditor" | "viewer";
 export type PullRequestStatus =
   | "pending"
   | "analyzing"
@@ -606,7 +606,7 @@ export type AssetType =
   | "backup";
 export type AssetStatus = "active" | "inactive" | "deleted" | "quarantined";
 export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_positive";
-export type VulnSource = "pr" | "repo_scan" | "infra" | "backup";
+export type VulnSource = "pr" | "repo_scan" | "infra" | "backup" | "web";
 
 export interface AssetVulnStats {
   open: number;
@@ -726,4 +726,45 @@ export interface ApiKeyRow {
   lastUsedAt: string | null;
   revokedAt: string | null;
   createdAt: string;
+}
+
+// ─── Web Shield (extension plateforme §4.3) ──
+
+export interface ScanTargetRow {
+  id: string;
+  name: string;
+  origin: string;
+  environment: string;
+  verificationToken: string | null;
+  verifiedAt: string | null;
+  verifiedBy: string | null;
+  openapiPath: string | null;
+  windowStartHour: number | null;
+  windowEndHour: number | null;
+  maxRequests: number;
+  createdAt: string;
+  lastScan: { id: string; status: string; score: number | null; createdAt: string; finishedAt: string | null; error: string | null } | null;
+}
+
+export interface WebFindingRow {
+  checkId: string;
+  category: string;
+  severity: Severity;
+  title: string;
+  detail: string;
+  recommendation: string;
+  evidence?: string;
+  subject?: string;
+}
+
+export interface WebScanDetail {
+  id: string;
+  status: "queued" | "running" | "done" | "stopped" | "failed";
+  requests: number;
+  score: number | null;
+  findings: WebFindingRow[] | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  target: { id: string; name: string; origin: string };
 }

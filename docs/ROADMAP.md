@@ -95,7 +95,17 @@ Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plat
   - [x] Clés d'API d'organisation (`cgk_…`, lecture / écriture, expiration, révocation)
   - [x] Pages Vulnérabilités, Actifs (+ fiche, import CSV), Clés d'API
   - [ ] Tests d'intégration du hub sur base réelle (à écrire et passer avec Postgres)
-- [ ] **Phase B — Surface externe et IaC** : `ScanTarget` générique, Web Shield passif (en-têtes, cookies, CORS, TLS, fichiers exposés), OpenAPI, Terraform / Kubernetes / Helm, sous-domaines (CT), rôle `devops`, SSO OIDC
+- [x] **Phase B — Surface externe et IaC** (migration `20261128120000_web_shield_oidc_devops`)
+  - [x] `ScanTarget` : preuve de propriété (DNS / fichier, reprise de BruteForce Shield), fenêtre horaire, budget de requêtes, arrêt immédiat
+  - [x] Web Shield passif : en-têtes, cookies, CORS, HTTP → HTTPS, TLS et certificat, fichiers sensibles reconnus à leur contenu, score, alimentation du Vulnerability Hub ; page Applications web
+  - [x] Analyse OpenAPI / Swagger (JSON) : sur la cible (`openapiPath`) ou document collé
+  - [x] Règles IaC Terraform, Kubernetes / Helm, CloudFormation dans le pipeline PR / dépôt
+  - [x] Sous-domaines par Certificate Transparency (hôte vérifié uniquement, jamais contactés)
+  - [x] Rôle `devops`, SSO OpenID Connect (PKCE, ID token vérifié sans dépendance tierce) ; page SSO
+  - [ ] CVE des versions de services exposés : l'agent ne remonte pas encore les versions (évolution de l'agent nécessaire)
+  - [ ] Checkov / KICS en worker pour aller au-delà des règles maison (nécessite les binaires dans l'image worker)
+  - [ ] Documents OpenAPI au format YAML (pas de parseur YAML dans l'API aujourd'hui)
+  - [ ] Tests d'intégration Web Shield / OIDC sur base réelle
 - [ ] **Phase C — Cloud, conformité, détection** : connecteurs AWS / Azure / GCP lecture seule (Prowler), NIS2 / RGPD / PCI DSS / CIS v8 / ASVS, ingestion d'événements + règles MITRE ATT&CK, incidents, tableau de bord direction, ABAC
 - [ ] **Phase D — Automatisation avancée** : DAST actif sous approbation, dérive IaC, connecteurs EDR / pare-feu, remédiation automatisée
 

@@ -18,6 +18,7 @@ enum Role {
   owner
   admin
   security_manager
+  devops
   developer
   auditor
   viewer
@@ -157,6 +158,8 @@ model Organization {
   vulnerabilities    Vulnerability[]
   apiKeys            ApiKey[]
   slaPolicy          SlaPolicy?
+  scanTargets        ScanTarget[]
+  oidcConnection     OidcConnection?
 
   @@map("organizations")
 }
@@ -1102,6 +1105,7 @@ model Asset {
   serverId           String?     @unique @db.Uuid
   bruteforceTargetId String?     @unique @db.Uuid
   backupJobId        String?     @unique @db.Uuid
+  scanTargetId       String?     @unique @db.Uuid
   firstSeenAt        DateTime    @default(now())
   lastSeenAt         DateTime    @default(now())
 
@@ -1112,6 +1116,7 @@ model Asset {
   server           Server?           @relation(fields: [serverId], references: [id], onDelete: Cascade)
   bruteforceTarget BruteForceTarget? @relation(fields: [bruteforceTargetId], references: [id], onDelete: Cascade)
   backupJob        BackupJob?        @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
+  scanTarget       ScanTarget?       @relation(fields: [scanTargetId], references: [id], onDelete: Cascade)
   relationsFrom    AssetRelation[]   @relation("RelationFrom")
   relationsTo      AssetRelation[]   @relation("RelationTo")
   changes          AssetChange[]
@@ -1253,4 +1258,79 @@ model ApiKey {
 
   @@index([organizationId])
   @@map("api_keys")
+}
+
+// ─── Web Shield & surface externe (extension plateforme §4.3, phase B) ────
+
+/// An external origin whose ownership is proven (DNS TXT or well-known file,
+/// same proof as BruteForce Shield). Nothing is scanned before `verifiedAt`.
+model ScanTarget {
+  id                String    @id @default(uuid()) @db.Uuid
+  organizationId    String    @db.Uuid
+  name              String
+  /// https://host[:port] — origin only, no path.
+  origin            String
+  environment       String    @default("production")
+  verificationToken String
+  verifiedAt        DateTime?
+  verifiedBy        String?
+  /// Path of an OpenAPI / Swagger document on the same origin, if any.
+  openapiPath       String?
+  /// UTC hours during which scans may run (null = any time).
+  windowStartHour   Int?
+  windowEndHour     Int?
+  /// Request budget of one scan (safe mode: low, paced).
+  maxRequests       Int       @default(40)
+  createdAt         DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  scans        WebScan[]
+  asset        Asset?
+
+  @@unique([organizationId, origin])
+  @@map("scan_targets")
+}
+
+/// One passive Web Shield scan: a few GET/HEAD requests, never a payload.
+model WebScan {
+  id              String    @id @default(uuid()) @db.Uuid
+  targetId        String    @db.Uuid
+  /// queued | running | done | stopped | failed
+  status          String    @default("queued")
+  trigger         String    @default("manual")
+  requests        Int       @default(0)
+  score           Int?
+  findings        Json?
+  observations    Json?
+  error           String?
+  stopRequestedAt DateTime?
+  requestedById   String?   @db.Uuid
+  createdAt       DateTime  @default(now())
+  startedAt       DateTime?
+  finishedAt      DateTime?
+
+  target ScanTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@index([targetId, createdAt])
+  @@map("web_scans")
+}
+
+/// OpenID Connect SSO (Google Workspace, Microsoft Entra ID, Okta…), one per
+/// organization. Client secret encrypted at rest (AES-256-GCM).
+model OidcConnection {
+  id                    String   @id @default(uuid()) @db.Uuid
+  organizationId        String   @unique @db.Uuid
+  issuer                String
+  clientId              String
+  clientSecretEncrypted String
+  /// Only these e-mail domains may sign in (empty = any verified e-mail).
+  allowedDomains        String[] @default([])
+  /// Create unknown users on first login (role developer).
+  jitProvisioning       Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("oidc_connections")
 }

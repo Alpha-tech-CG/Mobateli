@@ -633,6 +633,9 @@ Les phases du cahier source sont réordonnées : la phase 1 « MVP » est en gra
 8. GitHub Issues comme cible de remédiation.
 
 ### Phase B — Surface externe et IaC (5 semaines)
+
+> **État (28 nov. 2026)** : livrée hors trois points reportés — CVE des versions de services (l'agent ne remonte pas les versions), Checkov / KICS en worker, OpenAPI YAML. Voir [`ROADMAP.md`](ROADMAP.md) et [`API.md`](API.md).
+
 1. `ScanTarget` (généralise la vérification de BruteForce Shield), arrêt de scan, fenêtres.
 2. Web Shield passif : en-têtes, cookies, CORS, TLS externe, fichiers exposés.
 3. Analyse OpenAPI.

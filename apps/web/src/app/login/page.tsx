@@ -2,9 +2,21 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, setToken, ApiError } from "@/lib/api";
 import { AuthShell, AuthField, AuthSubmit, authInput } from "@/components/auth-shell";
+
+const SSO_ERRORS: Record<string, string> = {
+  user_not_provisioned: "Votre compte n'existe pas encore dans CodeGate : demandez à un administrateur de vous inviter.",
+  domain_not_allowed: "Votre adresse e-mail n'appartient pas à un domaine autorisé par votre organisation.",
+  email_not_verified: "Votre fournisseur d'identité n'a pas confirmé votre adresse e-mail.",
+  account_disabled: "Ce compte a été désactivé.",
+  user_in_other_org: "Ce compte appartient à une autre organisation.",
+  state_expired: "La connexion a pris trop de temps : recommencez.",
+  browser_mismatch: "La connexion doit être terminée dans le navigateur où elle a commencé.",
+  idp_refused: "Le fournisseur d'identité a refusé la connexion.",
+  idp_unreachable: "Le fournisseur d'identité ne répond pas.",
+};
 
 export default function LoginPage() {
   const router = useRouter();
@@ -14,6 +26,22 @@ export default function LoginPage() {
   const [mfa, setMfa] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Return from the SSO (OIDC): the session arrives in the URL fragment,
+  // which is never sent to a server. It is removed from the address bar at once.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const token = params.get("sso_token");
+    const ssoError = params.get("sso_error");
+    if (!token && !ssoError) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    if (token) {
+      setToken(token);
+      router.replace("/dashboard");
+      return;
+    }
+    setError(SSO_ERRORS[ssoError ?? ""] ?? "La connexion via votre fournisseur d'identité a échoué.");
+  }, [router]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

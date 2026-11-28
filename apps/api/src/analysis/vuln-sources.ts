@@ -9,7 +9,7 @@ import type { BackupCheck } from "./backup.js";
  * shape (extension plateforme §4.6). Pure: no database, no network.
  */
 
-export type VulnSource = "pr" | "repo_scan" | "infra" | "backup";
+export type VulnSource = "pr" | "repo_scan" | "infra" | "backup" | "web";
 
 export interface VulnInput {
   ruleId: string;

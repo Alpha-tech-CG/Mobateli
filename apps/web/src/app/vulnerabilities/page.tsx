@@ -57,7 +57,7 @@ export default function VulnerabilitiesPage() {
 function Hub() {
   const session = getSession();
   const canTriage = ["owner", "admin", "security_manager"].includes(session?.role ?? "");
-  const canWork = canTriage || session?.role === "developer";
+  const canWork = canTriage || session?.role === "developer" || session?.role === "devops";
   const canEditSla = session?.role === "owner" || session?.role === "admin";
 
   const [filters, setFilters] = useState<Filters>({ status: "active", severity: "", source: "", assigneeId: "", overdue: false, q: "" });
