@@ -6,7 +6,7 @@ CodeGate est une plateforme SaaS B2B qui sécurise le code généré par IA (Cur
 
 CodeGate ne remplace pas GitHub, Vercel ou Linear — **il les sécurise.** Chaque pull request générée par IA devient une décision de sécurité claire : **autoriser, corriger, bloquer ou escalader vers un humain.**
 
-📖 Spécification complète : [`docs/cahier-des-charges.md`](docs/cahier-des-charges.md) · Guide dev : [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · API : [`docs/API.md`](docs/API.md)
+📖 Spécification complète : [`docs/cahier-des-charges.md`](docs/cahier-des-charges.md) · Extensions : [infra / brute force / sauvegardes](docs/cahier-extension-infra-bruteforce-backup.md), [plateforme de cybersécurité](docs/cahier-extension-plateforme-cybersecurite.md) · Guide dev : [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · API : [`docs/API.md`](docs/API.md)
 
 ---
 
