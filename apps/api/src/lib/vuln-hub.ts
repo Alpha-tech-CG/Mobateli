@@ -77,6 +77,8 @@ export async function syncVulnerabilities(p: {
   scopeKey: string;
   items: VulnInput[];
   now?: Date;
+  /** Incomplete analysis (cut short): add and update, close nothing. */
+  partial?: boolean;
 }): Promise<SyncResult> {
   const now = p.now ?? new Date();
   const asset = await prisma.asset.findUniqueOrThrow({
@@ -172,7 +174,7 @@ export async function syncVulnerabilities(p: {
     ops.push(prisma.vulnerability.update({ where: { id: prev.id }, data }));
   }
 
-  const gone = existing.filter((v) => !incoming.has(v.fingerprint) && (ACTIVE as readonly string[]).includes(v.status));
+  const gone = p.partial ? [] : existing.filter((v) => !incoming.has(v.fingerprint) && (ACTIVE as readonly string[]).includes(v.status));
   if (gone.length) {
     result.fixed = gone.length;
     ops.push(

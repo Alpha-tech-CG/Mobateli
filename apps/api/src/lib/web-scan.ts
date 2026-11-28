@@ -36,13 +36,13 @@ export function inWindow(start: number | null, end: number | null, now = new Dat
   return start < end ? h >= start && h < end : h >= start || h < end;
 }
 
-interface Budget {
+export interface Budget {
   spent: number;
   max: number;
   next(): Promise<void>;
 }
 
-function budgetFor(scanId: string, max: number): Budget {
+export function budgetFor(scanId: string, max: number): Budget {
   return {
     spent: 0,
     max,
@@ -59,13 +59,13 @@ function budgetFor(scanId: string, max: number): Budget {
   };
 }
 
-async function readSome(res: Response): Promise<string> {
+export async function readSome(res: Response, max = MAX_BODY): Promise<string> {
   if (!res.body) return "";
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    while (size < MAX_BODY) {
+    while (size < max) {
       const { done, value } = await reader.read();
       if (done || !value) break;
       chunks.push(value);
@@ -74,7 +74,7 @@ async function readSome(res: Response): Promise<string> {
   } finally {
     await reader.cancel().catch(() => undefined);
   }
-  return Buffer.concat(chunks).subarray(0, MAX_BODY).toString("utf8");
+  return Buffer.concat(chunks).subarray(0, max).toString("utf8");
 }
 
 async function get(url: URL, budget: Budget, headers: Record<string, string> = {}): Promise<Response | null> {
@@ -261,7 +261,7 @@ export async function collectWeb(originText: string, budget: Budget): Promise<{ 
   return { obs: { origin: origin.origin, main, plainHttp, cors, tls, paths } };
 }
 
-async function fetchOpenApi(origin: string, path: string, budget: Budget): Promise<string | null> {
+export async function fetchOpenApi(origin: string, path: string, budget: Budget): Promise<string | null> {
   const url = new URL(path, origin);
   if (url.origin !== new URL(origin).origin) return null;
   const res = await get(url, budget, { accept: "application/json" });

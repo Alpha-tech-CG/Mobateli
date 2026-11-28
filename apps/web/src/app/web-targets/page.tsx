@@ -28,6 +28,9 @@ const ERRORS: Record<string, string> = {
   forbidden: "Rôle Owner, Admin, Security Manager ou DevOps requis.",
   mfa_enrollment_required: "Activez d'abord la MFA (Sécurité du compte).",
   validation_error: "Valeur refusée : vérifiez l'origine (https://hôte, sans chemin).",
+  not_zap_report: "Ce fichier n'est pas un rapport ZAP au format JSON (traditional-json).",
+  no_site: "Le rapport ZAP ne contient aucun site.",
+  origin_mismatch: "Le rapport ZAP porte sur un autre site que cette cible : rien n'a été importé.",
 };
 const errorText = (err: unknown) => (err instanceof ApiError ? (ERRORS[err.code] ?? "Action impossible.") : "Action impossible.");
 
@@ -117,6 +120,13 @@ function WebShield() {
           fichiers sensibles exposés (.env, .git, sauvegardes), document OpenAPI. Uniquement sur un site dont vous avez
           prouvé la propriété ; quelques dizaines de requêtes GET espacées, aucune charge utile, aucun formulaire soumis.
         </p>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Le <strong>scan actif</strong> (DAST léger) envoie en plus des marqueurs inertes dans les paramètres des routes GET
+          (XSS réfléchie, erreur SQL, redirection ouverte) — toujours en GET, sans formulaire ni écriture. Il démarre
+          directement sur une cible de staging ou de développement ; sur toute autre cible, il attend l&apos;approbation
+          d&apos;un Owner, Admin ou Security Manager. Pour un test complet, lancez OWASP ZAP de votre côté et importez son
+          rapport JSON.
+        </p>
       </header>
 
       {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
@@ -186,6 +196,24 @@ function WebShield() {
                     >
                       Lancer un scan passif
                     </Btn>
+                    <Btn
+                      disabled={!!running}
+                      onClick={() => {
+                        const production = t.environment !== "staging" && t.environment !== "development";
+                        const text = production
+                          ? `Scan actif sur ${t.origin} (environnement ${t.environment}) : la demande part en approbation. Continuer ?`
+                          : `Scan actif sur ${t.origin} : des marqueurs inertes seront envoyés dans les paramètres GET (${t.maxRequests} requêtes max). Continuer ?`;
+                        if (!confirm(text)) return;
+                        void action(async () => {
+                          const r = await api<{ scanId?: string; approvalId?: string }>(`/api/v1/scan-targets/${t.id}/active-scans`, { method: "POST" });
+                          if (r.scanId) follow(r.scanId);
+                          else setNotice("Demande envoyée : le scan actif démarrera dès qu'un Owner, Admin ou Security Manager l'approuve (page Approbations, 24 h).");
+                        });
+                      }}
+                    >
+                      Scan actif (DAST léger)
+                    </Btn>
+                    <ZapImport targetId={t.id} onDone={(m) => void action(async () => undefined, m)} onError={(m) => setError(m)} />
                     <Btn
                       onClick={() =>
                         void action(async () => {
@@ -287,6 +315,41 @@ function AddTarget({ onDone, onError }: { onDone: (msg: string) => void; onError
   );
 }
 
+function ZapImport({ targetId, onDone, onError }: { targetId: string; onDone: (msg: string) => void; onError: (msg: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  async function upload(file: File) {
+    setBusy(true);
+    try {
+      if (file.size > 20_000_000) throw new Error("too_large");
+      const r = await api<{ alerts: number; ignored: number; created: number; fixed: number }>(`/api/v1/scan-targets/${targetId}/zap-import`, {
+        method: "POST",
+        body: JSON.stringify({ report: await file.text() }),
+      });
+      onDone(`Rapport ZAP importé : ${r.alerts} alerte(s) retenue(s), ${r.ignored} ignorée(s) (informatives, faux positifs ou autre site) · ${r.created} nouvelle(s), ${r.fixed} corrigée(s) depuis le dernier import.`);
+    } catch (err) {
+      onError(err instanceof Error && err.message === "too_large" ? "Rapport trop volumineux (20 Mo maximum)." : errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <label className={`cursor-pointer rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/50 ${busy ? "opacity-50" : ""}`}>
+      {busy ? "Import…" : "Importer un rapport ZAP"}
+      <input
+        type="file"
+        accept="application/json,.json"
+        className="sr-only"
+        disabled={busy}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void upload(f);
+        }}
+      />
+    </label>
+  );
+}
+
 function ScanView({ scan, canManage, onStop }: { scan: WebScanDetail; canManage: boolean; onStop: () => void }) {
   const running = scan.status === "queued" || scan.status === "running";
   const findings = [...(scan.findings ?? [])].sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
@@ -294,7 +357,9 @@ function ScanView({ scan, canManage, onStop }: { scan: WebScanDetail; canManage:
     <Card className="space-y-4 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-semibold">Scan de {scan.target.name}</h2>
+          <h2 className="font-semibold">
+            Scan {scan.mode === "active" ? "actif" : "passif"} de {scan.target.name}
+          </h2>
           <p className="text-xs text-muted-foreground">
             {STATUS[scan.status]} · {scan.requests} requête(s) · démarré le {formatDate(scan.createdAt)}
             {scan.error ? ` · ${scan.error}` : ""}
@@ -310,7 +375,7 @@ function ScanView({ scan, canManage, onStop }: { scan: WebScanDetail; canManage:
         </div>
       </div>
       {running ? <p className="text-sm text-muted-foreground">Scan en cours…</p> : null}
-      {!running && !findings.length && scan.status === "done" ? <p className="text-sm text-success">Aucun problème détecté par les contrôles passifs.</p> : null}
+      {!running && !findings.length && scan.status === "done" ? <p className="text-sm text-success">{scan.mode === "active" ? "Aucune injection détectée par les tests actifs légers (ce n'est pas un test d'intrusion complet)." : "Aucun problème détecté par les contrôles passifs."}</p> : null}
       <ul className="space-y-3">
         {findings.map((f: WebFindingRow, i) => (
           <li key={`${f.checkId}-${f.subject ?? i}`} className="rounded-md border border-border p-3 text-sm">

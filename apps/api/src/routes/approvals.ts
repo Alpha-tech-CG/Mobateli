@@ -4,12 +4,15 @@ import { approvalDecisionSchema, approvalsQuerySchema } from "@codegate/shared";
 import { recordAudit } from "../lib/audit.js";
 import { executeApprovedIncidentAction } from "../lib/incident-actions.js";
 import { effectiveStatus } from "../lib/approvals.js";
+import { startActiveScan } from "../lib/dast-scan.js";
+import { openFixPr } from "../lib/remediation-pr.js";
+import type { AppConfig } from "../config.js";
 
 /**
  * Human approvals (cahier §5.4, §5.5, §10.5, US06). Reviewers decide in the
  * dashboard; agents poll the decision of their own request.
  */
-export async function approvalRoutes(app: FastifyInstance) {
+export async function approvalRoutes(app: FastifyInstance, config: AppConfig) {
   app.get("/api/v1/approvals", { preHandler: [app.authenticate] }, async (req) => {
     const q = approvalsQuerySchema.parse(req.query);
     const now = new Date();
@@ -62,6 +65,17 @@ export async function approvalRoutes(app: FastifyInstance) {
           request.detail as { incidentId?: string; action?: string; target?: string },
           req.principal.userId,
         );
+      }
+
+      // Phase D: an active scan of a production target, a remediation PR.
+      if (request.kind === "active_scan" && decided === "approved") {
+        const d = request.detail as { targetId?: string };
+        const started = d.targetId ? await startActiveScan(req.principal.organizationId, d.targetId, request.requestedById, id) : { ok: false as const, error: "invalid_request" };
+        executed = started.ok ? `active_scan_started:${started.scanId}` : started.error;
+      }
+      if (request.kind === "remediation_pr" && decided === "approved") {
+        const d = request.detail as { vulnerabilityId?: string };
+        executed = d.vulnerabilityId ? await openFixPr(config, req.principal.organizationId, d.vulnerabilityId, req.principal.userId) : "invalid_request";
       }
 
       // A deployment waiting for validation takes the human decision.

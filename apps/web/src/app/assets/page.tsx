@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { api, ApiError, getSession } from "@/lib/api";
+import { api, ApiError, apiDownload, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, KpiCard } from "@/components/ui";
 import type { Asset, AssetType } from "@/lib/types";
@@ -160,6 +160,7 @@ function Inventory() {
           <AddAsset onDone={load} />
           <ImportCsv onDone={load} />
           <ImportProwler onDone={load} />
+          <AdmissionPolicies />
         </div>
       ) : null}
     </div>
@@ -274,6 +275,39 @@ function ImportProwler({ onDone }: { onDone: () => void }) {
         {busy ? "Import…" : "Importer"}
       </button>
       {message ? <p className="mt-2 text-xs text-muted-foreground">{message}</p> : null}
+    </Card>
+  );
+}
+
+/** CodeGate's Kubernetes rules as Kyverno admission policies (phase D). */
+function AdmissionPolicies() {
+  const [error, setError] = useState<string | null>(null);
+  async function download(enforce: boolean) {
+    setError(null);
+    try {
+      await apiDownload(`/api/v1/iac/admission-policies${enforce ? "?mode=enforce" : ""}`, null, "codegate-kyverno.yaml");
+    } catch {
+      setError("Téléchargement impossible.");
+    }
+  }
+  return (
+    <Card className="space-y-3 p-5">
+      <h2 className="font-semibold">Politiques d&apos;admission Kubernetes (Kyverno)</h2>
+      <p className="text-sm text-muted-foreground">
+        Les règles Kubernetes que CodeGate vérifie dans les PR (conteneur privilégié, élévation de privilèges, espaces de
+        noms et volumes de l&apos;hôte, exécution en root, image :latest), à appliquer au cluster avec Kyverno pour qu&apos;elles
+        tiennent aussi au déploiement. Commencez en mode Audit (signalement), passez en Enforce (refus) après revue des
+        rapports.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button onClick={() => void download(false)} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90">
+          Télécharger (Audit)
+        </button>
+        <button onClick={() => void download(true)} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/50">
+          Télécharger (Enforce)
+        </button>
+      </div>
+      {error ? <p className="text-xs text-destructive">{error}</p> : null}
     </Card>
   );
 }

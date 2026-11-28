@@ -66,6 +66,15 @@ const errorText = (err: unknown) => (err instanceof ApiError ? (ERRORS[err.code]
 const inputClass =
   "rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring";
 
+const RULE_KIND: Record<string, string> = {
+  single: "événement",
+  threshold: "seuil",
+  distinct: "valeurs distinctes",
+  sequence: "séquence",
+  novelty: "comportement : jamais vu",
+  spike: "comportement : pic",
+};
+
 export default function IncidentsPage() {
   return (
     <Shell>
@@ -192,7 +201,7 @@ function Incidents() {
                 <td className="px-4 py-2">{r.name}{r.builtin ? "" : <span className="ml-2 text-xs text-muted-foreground">(personnalisée)</span>}</td>
                 <td className="px-4 py-2"><SeverityBadge severity={r.severity} /></td>
                 <td className="px-4 py-2 text-xs text-muted-foreground">{r.mitre.join(", ")}</td>
-                <td className="px-4 py-2 text-xs text-muted-foreground">{r.definition.kind}</td>
+                <td className="px-4 py-2 text-xs text-muted-foreground">{RULE_KIND[r.definition.kind] ?? r.definition.kind}</td>
                 <td className="px-4 py-2 text-right">
                   {canRules ? (
                     <button onClick={() => void toggleRule(r)} className="text-xs text-primary hover:underline">{r.enabled ? "Désactiver" : "Activer"}</button>

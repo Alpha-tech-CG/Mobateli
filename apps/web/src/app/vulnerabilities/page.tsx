@@ -382,6 +382,7 @@ function Detail({
         <dd className={isOverdue(v.dueAt, v.status) ? "font-medium text-destructive" : ""}>{formatDate(v.dueAt)}</dd>
         <dt className="text-muted-foreground">Statut</dt>
         <dd>{VULN_STATUS_LABEL[v.status]}{v.statusReason ? ` — ${v.statusReason}` : ""}</dd>
+        {v.fixPrUrl ? (<><dt className="text-muted-foreground">Correctif</dt><dd><a href={v.fixPrUrl} target="_blank" rel="noreferrer noopener" className="text-primary hover:underline">pull request (brouillon)</a></dd></>) : null}
         {v.ticketUrl ? (<><dt className="text-muted-foreground">Ticket</dt><dd><a href={v.ticketUrl} target="_blank" rel="noreferrer noopener" className="text-primary hover:underline">{v.ticketProvider}</a></dd></>) : null}
       </dl>
 
@@ -458,6 +459,8 @@ function Detail({
             </div>
           ) : null}
 
+          {active && !v.fixPrUrl && v.ruleId === "DEPENDENCY_VULNERABLE" ? <FixPr id={v.id} /> : null}
+
           {active && !v.ticketUrl ? (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-muted-foreground">Créer un ticket :</span>
@@ -469,6 +472,48 @@ function Detail({
         </div>
       ) : null}
     </Card>
+  );
+}
+
+const FIX_REASONS: Record<string, string> = {
+  ecosystem_not_supported: "PR automatique disponible pour les dépendances npm uniquement.",
+  no_fixed_version: "Aucune version corrigée connue pour toutes les vulnérabilités de ce paquet.",
+  github_repository_required: "Le dépôt doit être un dépôt GitHub relié à l'App CodeGate.",
+  fix_pr_exists: "Une PR de correctif existe déjà.",
+  not_active: "Vulnérabilité déjà traitée.",
+};
+
+/** Remediation PR for a vulnerable npm dependency: planned here, opened after approval. */
+function FixPr({ id }: { id: string }) {
+  const [plan, setPlan] = useState<{ available: boolean; reason?: string; plan?: { repository: string; package: string; from: string; to: string } } | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  useEffect(() => {
+    api<typeof plan>(`/api/v1/vulnerabilities/${id}/fix-pr`).then(setPlan).catch(() => setPlan(null));
+  }, [id]);
+  if (!plan) return null;
+  if (!plan.available || !plan.plan) {
+    return <p className="text-xs text-muted-foreground">PR de correctif : {FIX_REASONS[plan.reason ?? ""] ?? "indisponible."}</p>;
+  }
+  const p = plan.plan;
+  async function request() {
+    try {
+      await api(`/api/v1/vulnerabilities/${id}/fix-pr`, { method: "POST" });
+      setMessage("Demande envoyée : la PR (brouillon) sera ouverte dès qu'un Owner, Admin ou Security Manager l'approuve (page Approbations).");
+    } catch (err) {
+      setMessage(err instanceof ApiError ? (FIX_REASONS[err.code] ?? "Demande impossible.") : "Demande impossible.");
+    }
+  }
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <Action disabled={!!message} onClick={() => void request()}>
+          Proposer une PR de correctif ({p.package} {p.from} → {p.to})
+        </Action>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {message ?? `Après approbation, CodeGate ouvre sur ${p.repository} une PR en brouillon qui modifie le package.json racine ; le fichier de verrouillage reste à régénérer par l'équipe.`}
+      </p>
+    </div>
   );
 }
 

@@ -656,29 +656,36 @@ Les phases du cahier source sont réordonnées : la phase 1 « MVP » est en gra
 6. ABAC par équipe / environnement.
 
 ### Phase D — Automatisation avancée (au fil de l'eau)
+
+> **État (28 nov. 2026)** : livrés — DAST actif léger (GET seulement, marqueurs inertes, approbation hors staging), import des rapports ZAP, PR de correctif de dépendance npm sous approbation, détection comportementale déterministe (nouveauté, pic), politiques d'admission Kyverno. Reportés : ZAP exécuté dans un worker, dérive IaC, connecteurs EDR / pare-feu, Bitbucket / Azure DevOps, marketplace. Voir [`ROADMAP.md`](ROADMAP.md) et [`API.md`](API.md).
+
 DAST actif (ZAP) sous approbation · dérive IaC · Kyverno / admission · connecteurs EDR et pare-feu (Fortinet, Palo Alto, pfSense) · remédiation automatisée sous approbation (PR de correctif générée) · détection comportementale · Bitbucket, Azure DevOps · marketplace de connecteurs.
 
 ---
 
 ## 10. Critères d'acceptation (cahier source §13)
 
+> Mis à jour le 28 nov. 2026, après les phases A à D. « Test » renvoie aux tests unitaires (`*.test.ts`) et d'intégration (`routes.itest.ts`, exécutés en CI sur Postgres).
+
 | Critère | État | Commentaire |
 |---|---|---|
-| Créer une organisation et des utilisateurs avec rôles distincts | ✅ | Membres, rôles, SCIM |
-| Ajouter ou découvrir des actifs | 🟡 | Dépôts / serveurs / cibles oui ; inventaire unifié → phase A |
+| Créer une organisation et des utilisateurs avec rôles distincts | ✅ | Membres, rôles (dont DevOps et analyste SOC), SCIM, SSO SAML / OIDC, périmètre par équipe (ABAC) |
+| Ajouter ou découvrir des actifs | ✅ | Inventaire unifié (manuel, CSV, dépôts, serveurs, conteneurs, cibles web, sauvegardes, comptes cloud Prowler), sous-domaines par Certificate Transparency |
 | Lancer un scan réseau autorisé | ✅ | Agent Infra Shield (depuis le serveur, propriété prouvée par jeton) |
-| Lancer un scan web autorisé | 🟡 | Tests brute force sur cible vérifiée ; contrôles web → phase B |
-| Analyser un Terraform, Dockerfile ou Kubernetes | 🟡 | Dockerfile / compose ✅ ; Terraform / K8s → phase B |
-| Détecter et afficher des vulnérabilités | ✅ | PR, dépôts, serveurs, sauvegardes |
-| Attribuer une vulnérabilité à un responsable | ⬜ | Phase A |
-| Suivre le statut d'une vulnérabilité | 🟡 | Statut sur constats de PR, faux positifs, acceptations ; cycle unifié → phase A |
-| Générer une alerte à partir d'événements de sécurité | 🟡 | Alertes Slack (sauvegarde manquante, agent silencieux, PR bloquée) ; événements → phase C |
-| Créer un incident depuis une règle de corrélation | ⬜ | Phase C |
-| Générer un rapport technique et exécutif | ✅ | Rapports signés avec synthèse exécutive |
-| Afficher un score de sécurité global | 🟡 | Scores par serveur / PR / sauvegarde ; score global d'organisation → phase A |
-| Exporter en CSV, PDF et JSON | ✅ | Evidence Pack |
-| Journaliser les actions sensibles | ✅ | `AuditEvent` immuable |
-| Empêcher les scans non autorisés | ✅ | Agent à jeton, `verifyOwnership`, refus `target_not_verified` |
+| Lancer un scan web autorisé | ✅ | Scan passif et scan actif léger sur cible vérifiée, fenêtre, budget et arrêt ; actif hors staging sous approbation à usage unique ; import ZAP (test d'intégration) |
+| Analyser un Terraform, Dockerfile ou Kubernetes | ✅ | Règles IaC Terraform / CloudFormation / Kubernetes / Helm dans les PR et les scans de dépôt ; politiques d'admission Kyverno générées |
+| Détecter et afficher des vulnérabilités | ✅ | Vulnerability Hub : PR, dépôts, serveurs, sauvegardes, web, cloud, dédupliqués et priorisés |
+| Attribuer une vulnérabilité à un responsable | ✅ | Responsable et équipe hérités de l'actif, modifiables, SLA par sévérité |
+| Suivre le statut d'une vulnérabilité | ✅ | Cycle unifié, correction et réouverture automatiques, faux positifs et acceptations avec expiration, tickets Linear / Jira / GitHub, PR de correctif sous approbation |
+| Générer une alerte à partir d'événements de sécurité | ✅ | Ingestion (CodeGate, CloudTrail, ECS), règles seuil / séquence / valeurs distinctes / comportement (test d'intégration) |
+| Créer un incident depuis une règle de corrélation | ✅ | Incident regroupé par règle et groupe, chronologie, assignation, clôture motivée, actions sensibles sous approbation (test d'intégration) |
+| Générer un rapport technique et exécutif | ✅ | Rapports signés, tableau de bord direction, synthèse e-mail hebdomadaire / mensuelle |
+| Afficher un score de sécurité global | ✅ | Score d'organisation, tendance 90 jours, score de conformité par référentiel |
+| Exporter en CSV, PDF et JSON | ✅ | Evidence Pack, rapports PDF, export Excel / CSV du hub, preuves d'incident en JSON |
+| Journaliser les actions sensibles | ✅ | `AuditEvent` immuable (scans actifs, imports, approbations, PR de correctif compris) |
+| Empêcher les scans non autorisés | ✅ | Agent à jeton, preuve de propriété DNS / fichier, refus `target_not_verified`, adresses privées refusées, approbation pour le DAST hors staging |
+
+**Reste hors critères, reporté** : connecteurs cloud directs, ZAP et Prowler exécutés par CodeGate, dérive IaC, connecteurs EDR / pare-feu, Bitbucket / Azure DevOps (voir [`ROADMAP.md`](ROADMAP.md)).
 
 ---
 

@@ -16,6 +16,8 @@ import { recordAudit } from "../lib/audit.js";
 import { ensureOrgAssets } from "../lib/assets.js";
 import { DEFAULT_SLA, dueDate, slaFor } from "../lib/vuln-hub.js";
 import { createVulnerabilityTicket, TicketError } from "../lib/vuln-tickets.js";
+import { FixPrError, planFixPr } from "../lib/remediation-pr.js";
+import { requestApproval } from "../lib/approvals.js";
 import { organizationScore } from "../analysis/priority.js";
 import { applyRepositoryVerdict } from "../lib/verdicts.js";
 import { assetScopeWhere, teamScope, vulnScopeWhere } from "../lib/scope.js";
@@ -298,6 +300,60 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
         req.log.warn({ err: err instanceof Error ? err.message : String(err), provider }, "ticket creation failed");
         return reply.code(502).send({ error: "tracker_unavailable" });
       }
+    },
+  );
+
+  // ── Remediation PR (phase D): planned here, opened after approval ──
+  app.get("/api/v1/vulnerabilities/:id/fix-pr", { preHandler: [app.authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const visible = await prisma.vulnerability.count({ where: { id, organizationId: req.principal.organizationId, AND: [vulnScopeWhere(await teamScope(req.principal))] } });
+    if (!visible) return reply.code(404).send({ error: "not_found" });
+    try {
+      const plan = await planFixPr(req.principal.organizationId, id);
+      return { available: true, plan: { repository: plan.repository, package: plan.name, from: plan.current, to: plan.fixedVersion, branch: plan.branch } };
+    } catch (err) {
+      if (err instanceof FixPrError) return { available: false, reason: err.message };
+      throw err;
+    }
+  });
+
+  app.post(
+    "/api/v1/vulnerabilities/:id/fix-pr",
+    { preHandler: [app.authenticate, app.requireRole(...WORK)] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const orgId = req.principal.organizationId;
+      const visible = await prisma.vulnerability.count({ where: { id, organizationId: orgId, AND: [vulnScopeWhere(await teamScope(req.principal))] } });
+      if (!visible) return reply.code(404).send({ error: "not_found" });
+      let plan;
+      try {
+        plan = await planFixPr(orgId, id);
+      } catch (err) {
+        if (err instanceof FixPrError) return reply.code(err.message === "not_found" ? 404 : 409).send({ error: err.message });
+        throw err;
+      }
+      const approval = await requestApproval({
+        organizationId: orgId,
+        encryptionKey: config.ENCRYPTION_KEY,
+        kind: "remediation_pr",
+        dedupeKey: `remediation_pr:${id}`,
+        title: `PR de correctif : ${plan.name} ${plan.current} → ${plan.fixedVersion} sur ${plan.repository}`,
+        detail: { vulnerabilityId: id, repository: plan.repository, package: plan.name, from: plan.current, to: plan.fixedVersion, branch: plan.branch },
+        repositoryId: plan.repositoryId,
+        repositoryName: plan.repository,
+        requestedById: req.principal.userId,
+        oneShot: true,
+      });
+      await recordAudit({
+        organizationId: orgId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: "vulnerability.fix_pr_requested",
+        resourceType: "vulnerability",
+        resourceId: id,
+        metadata: { approvalId: approval.id, package: plan.name, to: plan.fixedVersion },
+      });
+      return reply.code(202).send({ approvalId: approval.id, status: approval.status, expiresAt: approval.expiresAt });
     },
   );
 

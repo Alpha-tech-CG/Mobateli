@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@codegate/db";
-import { BUILTIN_RULES, evaluateRule, windowOf, type DetectionRuleSpec, type RuleDefinition } from "../analysis/detection.js";
+import { BUILTIN_RULES, baselineOf, evaluateRule, isBehavioural, windowOf, type DetectionEvent, type DetectionRuleSpec, type RuleDefinition } from "../analysis/detection.js";
 import { recordAudit } from "./audit.js";
 import { notifySlack } from "./notify.js";
 
@@ -11,6 +11,8 @@ import { notifySlack } from "./notify.js";
  */
 
 const MAX_EVENTS = 20_000;
+const MAX_BASELINE = 50_000;
+const EVENT_FIELDS = { id: true, eventTime: true, source: true, eventType: true, outcome: true, severity: true, sourceIp: true, destinationIp: true, destinationPort: true, userRef: true, hostRef: true } as const;
 const ACTIVE = ["open", "investigating", "contained"];
 
 export interface TimelineEntry {
@@ -48,14 +50,36 @@ export async function runDetection(organizationId: string, encryptionKey: string
     where: { organizationId, eventTime: { gte: new Date(now.getTime() - minutes * 60_000), lte: now } },
     orderBy: { eventTime: "desc" },
     take: MAX_EVENTS,
-    select: { id: true, eventTime: true, source: true, eventType: true, outcome: true, severity: true, sourceIp: true, destinationIp: true, destinationPort: true, userRef: true, hostRef: true },
+    select: EVENT_FIELDS,
   });
   if (!events.length) return { opened: 0, extended: 0 };
+
+  // Behavioural rules compare with history: only the event types they use.
+  let baseline: DetectionEvent[] = [];
+  const behavioural = rules.filter((r) => isBehavioural(r.definition));
+  if (behavioural.length) {
+    const days = Math.min(30, Math.max(...behavioural.map((r) => baselineOf(r.definition))));
+    const types = behavioural.flatMap((r) => {
+      const t = (r.definition as { match: { eventType?: string | string[] } }).match.eventType;
+      return t === undefined ? [] : Array.isArray(t) ? t : [t];
+    });
+    const anyType = behavioural.some((r) => (r.definition as { match: { eventType?: unknown } }).match.eventType === undefined);
+    baseline = await prisma.securityEvent.findMany({
+      where: {
+        organizationId,
+        eventTime: { gte: new Date(now.getTime() - days * 86_400_000), lte: now },
+        ...(anyType ? {} : { eventType: { in: [...new Set(types)] } }),
+      },
+      orderBy: { eventTime: "desc" },
+      take: MAX_BASELINE,
+      select: EVENT_FIELDS,
+    });
+  }
 
   let opened = 0;
   let extended = 0;
   for (const rule of rules) {
-    for (const d of evaluateRule(rule, events)) {
+    for (const d of evaluateRule(rule, events, isBehavioural(rule.definition) ? { baseline, now } : {})) {
       const existing = await prisma.incident.findFirst({
         where: { organizationId, ruleCode: rule.code, groupKey: d.groupKey, status: { in: ACTIVE } },
         orderBy: { createdAt: "desc" },

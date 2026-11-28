@@ -19,6 +19,33 @@ const STATUS_LABEL: Record<ApprovalRow["status"], string> = {
   expired: "expirée",
 };
 
+const KIND_LABEL: Record<string, string> = {
+  deployment: "Déploiement",
+  agent_action: "Action d'agent IA",
+  incident_action: "Action de réponse à incident",
+  active_scan: "Scan actif (DAST léger)",
+  remediation_pr: "Pull request de correctif",
+};
+
+const EXECUTED: Record<string, string> = {
+  member_disabled: "Membre désactivé.",
+  api_key_revoked: "Clé d'API révoquée.",
+  fix_pr_opened: "Pull request de correctif ouverte en brouillon sur GitHub.",
+  github_permission_missing: "GitHub refuse : l'App CodeGate n'a pas la permission « Contents: write » sur ce dépôt. Ajoutez-la dans les réglages de l'App GitHub, puis refaites la demande.",
+  branch_exists: "Une branche de correctif existe déjà sur le dépôt : rien n'a été modifié.",
+  not_direct_dependency: "La dépendance n'est pas déclarée directement dans le package.json racine : correctif à faire à la main.",
+  unsupported_range: "La plage de version de cette dépendance n'est pas modifiable automatiquement.",
+  already_fixed: "Le package.json déclare déjà une version corrigée.",
+  outside_scan_window: "Approuvé, mais hors de la fenêtre de scan de la cible : relancez la demande dans la fenêtre.",
+  scan_in_progress: "Approuvé, mais un scan est déjà en cours sur cette cible.",
+  target_not_verified: "La propriété de la cible n'est plus vérifiée : scan non lancé.",
+};
+
+function executedText(code: string): string {
+  if (code.startsWith("active_scan_started:")) return "Scan actif lancé : suivez-le dans Applications web.";
+  return EXECUTED[code] ?? `Résultat : ${code}`;
+}
+
 export default function ApprovalsPage() {
   return (
     <Shell>
@@ -40,16 +67,19 @@ function Approvals() {
   }, []);
   useEffect(load, [load]);
 
+  const [notice, setNotice] = useState<string | null>(null);
+
   async function decide(id: string, decision: "approve" | "deny") {
     const reason =
       decision === "deny" ? (prompt("Motif du refus (journal d'audit) :") ?? undefined) : undefined;
     if (decision === "deny" && reason === undefined) return;
     setError(null);
     try {
-      await api(`/api/v1/approvals/${id}/decision`, {
+      const r = await api<{ status: string; executed?: string }>(`/api/v1/approvals/${id}/decision`, {
         method: "POST",
         body: JSON.stringify({ decision, ...(reason ? { reason } : {}) }),
       });
+      setNotice(r.executed ? executedText(r.executed) : null);
       load();
     } catch (err) {
       setError(
@@ -75,6 +105,7 @@ function Approvals() {
       </header>
 
       {error ? <Card className="p-4 text-sm text-destructive">{error}</Card> : null}
+      {notice ? <Card className="p-4 text-sm">{notice}</Card> : null}
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold">En attente ({pending.length})</h2>
@@ -86,7 +117,7 @@ function Approvals() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  {r.kind === "deployment" ? "Déploiement" : "Action d'agent IA"}
+                  {KIND_LABEL[r.kind] ?? r.kind}
                 </p>
                 <p className="mt-1 font-medium">{r.title}</p>
                 {r.detail.reason ? (

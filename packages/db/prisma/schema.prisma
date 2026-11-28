@@ -1210,6 +1210,8 @@ model Vulnerability {
   slaAlertedAt   DateTime?
   ticketProvider String?
   ticketUrl      String?
+  /// Remediation pull request opened by CodeGate after approval.
+  fixPrUrl       String?
   sourceRef      Json
   firstSeenAt    DateTime   @default(now())
   lastSeenAt     DateTime   @default(now())
@@ -1300,13 +1302,18 @@ model ScanTarget {
   @@map("scan_targets")
 }
 
-/// One passive Web Shield scan: a few GET/HEAD requests, never a payload.
+/// One Web Shield scan. Passive: a few GET requests, never a payload.
+/// Active (phase D): inert markers in query parameters, GET only, under approval in production.
 model WebScan {
   id              String    @id @default(uuid()) @db.Uuid
   targetId        String    @db.Uuid
   /// queued | running | done | stopped | failed
   status          String    @default("queued")
   trigger         String    @default("manual")
+  /// passive (headers, TLS, exposed files) | active (light DAST, GET probes)
+  mode            String    @default("passive")
+  /// Approval that allowed an active scan on a production target.
+  approvalId      String?   @db.Uuid
   requests        Int       @default(0)
   score           Int?
   findings        Json?
