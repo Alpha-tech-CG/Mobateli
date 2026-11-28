@@ -1703,6 +1703,9 @@ test("signup requires accepting the terms, and records which version", async () 
 
 /** A fresh organization and its owner (each test below owns its data). */
 async function newOrg(slug: string) {
+  // The whole suite signs up from 127.0.0.1: reset the per-address signup
+  // throttle (its own behaviour is tested above).
+  await prisma.authThrottle.deleteMany({});
   const res = await app.inject({
     method: "POST",
     url: "/api/v1/auth/signup",
