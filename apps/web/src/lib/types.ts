@@ -1,5 +1,5 @@
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
-export type Role = "owner" | "admin" | "security_manager" | "devops" | "developer" | "auditor" | "viewer";
+export type Role = "owner" | "admin" | "security_manager" | "devops" | "soc_analyst" | "developer" | "auditor" | "viewer";
 export type PullRequestStatus =
   | "pending"
   | "analyzing"
@@ -433,6 +433,8 @@ export interface MemberRow {
   role: Role;
   mfaEnabled: boolean;
   active: boolean;
+  /** ABAC: teams this member is limited to; empty = all. */
+  scopeTeams?: string[];
   createdAt: string;
 }
 
@@ -606,7 +608,7 @@ export type AssetType =
   | "backup";
 export type AssetStatus = "active" | "inactive" | "deleted" | "quarantined";
 export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_positive";
-export type VulnSource = "pr" | "repo_scan" | "infra" | "backup" | "web";
+export type VulnSource = "pr" | "repo_scan" | "infra" | "backup" | "web" | "cloud";
 
 export interface AssetVulnStats {
   open: number;

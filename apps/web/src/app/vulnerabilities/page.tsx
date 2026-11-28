@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, getSession } from "@/lib/api";
+import { api, ApiError, apiDownload, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, KpiCard, SeverityBadge } from "@/components/ui";
 import type { MemberRow, Severity, SlaPolicy, Vulnerability, VulnStatus, VulnSummary } from "@/lib/types";
@@ -172,6 +172,20 @@ function Hub() {
           <input type="checkbox" checked={filters.overdue} onChange={(e) => setFilters({ ...filters, overdue: e.target.checked })} />
           Hors délai
         </label>
+        <div className="flex gap-2 pb-0.5">
+          <button
+            onClick={() => void apiDownload(`/api/v1/vulnerabilities/export?${query}&format=xlsx`, null, "codegate-vulnerabilites.xlsx").catch(() => setError("Export impossible."))}
+            className="rounded-md border border-border px-3 py-2 text-xs font-medium hover:bg-muted"
+          >
+            Excel
+          </button>
+          <button
+            onClick={() => void apiDownload(`/api/v1/vulnerabilities/export?${query}&format=csv`, null, "codegate-vulnerabilites.csv").catch(() => setError("Export impossible."))}
+            className="rounded-md border border-border px-3 py-2 text-xs font-medium hover:bg-muted"
+          >
+            CSV
+          </button>
+        </div>
         <label className="block min-w-[200px] flex-1">
           <span className="mb-1 block text-xs font-medium text-muted-foreground">Recherche</span>
           <input

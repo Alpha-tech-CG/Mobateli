@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { prisma } from "@codegate/db";
 import { approvalDecisionSchema, approvalsQuerySchema } from "@codegate/shared";
 import { recordAudit } from "../lib/audit.js";
+import { executeApprovedIncidentAction } from "../lib/incident-actions.js";
 import { effectiveStatus } from "../lib/approvals.js";
 
 /**
@@ -53,6 +54,16 @@ export async function approvalRoutes(app: FastifyInstance) {
         },
       });
 
+      // An incident response action runs only once a human approved it.
+      let executed: string | null = null;
+      if (request.kind === "incident_action" && decided === "approved") {
+        executed = await executeApprovedIncidentAction(
+          req.principal.organizationId,
+          request.detail as { incidentId?: string; action?: string; target?: string },
+          req.principal.userId,
+        );
+      }
+
       // A deployment waiting for validation takes the human decision.
       const detail = request.detail as { deployCheckId?: string };
       if (request.kind === "deployment" && detail.deployCheckId) {
@@ -74,7 +85,7 @@ export async function approvalRoutes(app: FastifyInstance) {
         resourceId: id,
         metadata: { kind: request.kind, title: request.title, ...(body.reason ? { reason: body.reason } : {}) },
       });
-      return { id, status: decided };
+      return { id, status: decided, ...(executed ? { executed } : {}) };
     },
   );
 

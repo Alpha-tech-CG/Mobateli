@@ -645,6 +645,9 @@ Les phases du cahier source sont réordonnées : la phase 1 « MVP » est en gra
 7. Rôle `devops`, SSO OIDC.
 
 ### Phase C — Cloud, conformité et détection (8 semaines)
+
+> **État (28 nov. 2026)** : livrée avec deux adaptations — la posture cloud passe par l'**import de rapports Prowler** exécutés chez le client (ses identifiants ne quittent pas son environnement ; connecteurs directs reportés) et les actions de réponse portent sur ce que CodeGate opère (membres, clés d'API) ; bloquer une IP ou isoler un hôte reste dans les outils du client. Voir [`ROADMAP.md`](ROADMAP.md) et [`API.md`](API.md).
+
 1. Connecteurs AWS / Azure / GCP en lecture seule + Prowler.
 2. Catalogue de contrôles : CIS Controls v8 IG1, NIS2, RGPD art. 32, PCI DSS, ASVS L1 ; scores par référentiel ; page `/compliance`.
 3. Ingestion d'événements (agent + webhooks), normalisation, règles YAML, MITRE ATT&CK.

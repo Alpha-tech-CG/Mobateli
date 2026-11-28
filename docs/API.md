@@ -295,6 +295,52 @@ Règles appliquées aux PR et aux analyses de dépôt (moteur `config`) : Terraf
 
 **Rôle `devops`** : gère les actifs et les cibles web, traite les vulnérabilités (statut, responsable, tickets) ; n'accepte pas de risque et n'écarte pas de faux positif (réservé owner/admin/security_manager).
 
+## Detect & Respond — événements, règles, incidents (extension plateforme §4.7, phase C)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| POST | `/api/v1/events` | owner/admin/security_manager (ou clé d'API `write`) | `{ format: codegate \| cloudtrail \| ecs, payload }` — 1 000 événements par lot, horodatage dans ±24 h / 30 j, IP validées, clés ressemblant à des secrets masquées dans `raw`, conservation 90 j. La détection tourne après la réponse |
+| GET | `/api/v1/events` | SOC, sécurité, audit | Recherche (`type`, `source`, `ip`, `user`, `hours`, `limit`) |
+| GET | `/api/v1/detection-rules` | tous | Règles intégrées (AUTH-001 force brute puis succès T1110, AUTH-002, AUTH-003 pulvérisation, NET-001 balayage de ports T1046, WEB-001 rafale WAF T1190, CLOUD-001 journalisation coupée T1562.008, CLOUD-002 clé d'accès créée, PRIV-001 élévation T1098) et personnalisées |
+| POST | `/api/v1/detection-rules` | owner/admin/security_manager | `{ code (ABC-123), name, severity, mitre[], definition }` — `single`, `threshold`, `distinct`, `sequence` (voir `ruleDefinitionSchema`) |
+| PATCH / DELETE | `/api/v1/detection-rules/:code` | idem | Activer / désactiver (règles intégrées comprises) ; supprimer une règle personnalisée |
+| POST | `/api/v1/detection/run` | idem | Relancer la détection |
+| GET | `/api/v1/incidents`, `/api/v1/incidents/:id` | SOC, sécurité, audit, lecture | Liste ; détail avec chronologie, événements et premières vérifications |
+| PATCH | `/api/v1/incidents/:id` | owner/admin/security_manager/soc_analyst | `status` (open, investigating, contained, closed, false_positive — conclusion obligatoire pour clore), `assigneeId`, `resolution` |
+| POST | `/api/v1/incidents/:id/notes` | idem | Note dans la chronologie |
+| POST | `/api/v1/incidents/:id/actions` | idem | `notify_slack`, `create_ticket` (Linear sinon Jira), `export_evidence` (incident + événements en JSON) immédiats ; `disable_member`, `revoke_api_key` (comptes et clés CodeGate) **uniquement après approbation** (page Approbations, 24 h) |
+
+Une même règle qui se redéclenche pour le même groupe (IP, compte…) enrichit l'incident actif au lieu d'en ouvrir un autre ; des événements déjà rattachés à un incident clos ne le rouvrent pas. Bloquer une adresse ou isoler une machine reste du ressort des outils du client (pare-feu, WAF, EDR).
+
+## Compliance Center (extension plateforme §4.8, phase C)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/compliance` | tous | Score par référentiel : ISO/IEC 27001:2022 (annexe A), CIS Controls v8 (sélection), NIS2 art. 21 §2, RGPD art. 32, PCI DSS v4.0, OWASP ASVS 4.0.3 niveau 1 |
+| GET | `/api/v1/compliance/:framework` | tous | Contrôles avec statut, raisons, écarts (liens vers le Vulnerability Hub) et conduite à tenir |
+| PUT / DELETE | `/api/v1/compliance/:framework/controls/:code` | owner/admin/security_manager | Attestation `{ status, note, evidenceUrl, team, reviewBy }` — contrôles organisationnels ; un contrôle mesuré ne peut être que déclaré `not_applicable` (`422 measured_control`) |
+
+Un contrôle est mesuré par les points ouverts du hub (motifs de règles), par des signaux (MFA ou SSO de tous les membres, journaux reçus sous 7 j, analyse de moins de 30 j, actifs attribués) ou par attestation (revue annuelle par défaut). Sans source de données il reste **non évalué** et n'entre pas dans le score.
+
+## Posture cloud — import Prowler (extension plateforme §4.5, phase C)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| POST | `/api/v1/cloud/prowler-import` | owner/admin/security_manager/devops | `{ report }` — rapport Prowler JSON (OCSF ≥ v4, ou JSON classique v3), 20 Mo. Le compte devient un actif, chaque ressource en échec un actif enfant, chaque contrôle en échec une vulnérabilité (origine `cloud`, famille `cloud.<iam\|mfa\|network\|storage\|encryption\|access\|config>.<check>`). L'import remplace l'état précédent du compte |
+
+Les identifiants cloud restent chez le client (Prowler tourne de son côté) ; les connecteurs directs AWS / Azure / GCP sont reportés.
+
+## Direction, exports, synthèse e-mail, périmètres (extension plateforme §4.9, §8.1)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/dashboard/executive` | owner/admin/security_manager/auditor | Indicateurs (score, critiques, délais, actifs critiques exposés, incidents, conformité), tendance 90 j (relevé quotidien), principaux risques, incidents majeurs |
+| GET | `/api/v1/vulnerabilities/export` | tous (périmètre appliqué) | `format=xlsx` (défaut) ou `csv`, mêmes filtres que la liste, 20 000 lignes ; cellules commençant par `= + - @` neutralisées |
+| GET / PUT | `/api/v1/reports/subscription` | idem direction | `{ frequency: weekly \| monthly \| null }` — synthèse envoyée le lundi ou le 1er du mois (maintenance quotidienne, Resend) |
+| PUT | `/api/v1/organization/members/:id/scope` | owner/admin | ABAC : `{ scopeTeams[] }` — le membre ne voit et ne traite que les actifs (et leurs vulnérabilités) de ces équipes ; vide = toutes. Owners, admins et clés d'API ne sont jamais restreints |
+
+**Rôle `soc_analyst`** : événements, incidents (statut, assignation, notes, actions — les actions sensibles restant soumises à approbation par owner/admin/security_manager).
+
 ## Webhooks
 
 | Méthode | Route | Signature | Description |
@@ -307,5 +353,5 @@ Les deux webhooks vérifient la signature, sont **idempotents** (le verrou de li
 
 ## Événements d'audit (actions)
 
-`org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `member.invited`, `policy.created`, `pr.opened`, `pr.analyzed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `audit.exported`, `server.connected`/`_token_rotated`/`_removed`/`_scanned`, `auth.lockout`, `bruteforce.policy_saved`/`target_added`/`target_verified`/`test_run`, `finding.<statut>`, `integration.github_connected`/`_disconnected`, `security.prompt_injection_detected`, `platform.github_app_created`, `approval.requested`/`approved`/`denied`, `member.role_changed`/`deactivated`/`reactivated`, `secret.revoked`, `integration.gitlab_api_configured`, `org.data_exported`, `user.erased`, `backup.missing`, `server.agent_silent`, `remediation.done`/`canceled`, `integration.linear_webhook_configured`, `backup.job_created`/`_removed`/`token_rotated`/`run_reported`/`integrity_ok`/`integrity_mismatch`/`restore_success`/`restore_failed`, `asset.created`/`updated`/`imported`/`deleted`, `vulnerability.updated`/`bulk_updated`/`sla_breached`, `sla.updated`, `api_key.created`/`revoked`, `scan_target.created`/`updated`/`removed`/`verified`/`subdomains_discovered`, `web_scan.started`/`done`/`stopped`/`failed`/`stop_requested`, `integration.oidc_connected`/`_disconnected`, `auth.oidc_login`/`oidc_refused`.
+`org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `member.invited`, `policy.created`, `pr.opened`, `pr.analyzed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `audit.exported`, `server.connected`/`_token_rotated`/`_removed`/`_scanned`, `auth.lockout`, `bruteforce.policy_saved`/`target_added`/`target_verified`/`test_run`, `finding.<statut>`, `integration.github_connected`/`_disconnected`, `security.prompt_injection_detected`, `platform.github_app_created`, `approval.requested`/`approved`/`denied`, `member.role_changed`/`deactivated`/`reactivated`, `secret.revoked`, `integration.gitlab_api_configured`, `org.data_exported`, `user.erased`, `backup.missing`, `server.agent_silent`, `remediation.done`/`canceled`, `integration.linear_webhook_configured`, `backup.job_created`/`_removed`/`token_rotated`/`run_reported`/`integrity_ok`/`integrity_mismatch`/`restore_success`/`restore_failed`, `asset.created`/`updated`/`imported`/`deleted`, `vulnerability.updated`/`bulk_updated`/`sla_breached`, `sla.updated`, `api_key.created`/`revoked`, `scan_target.created`/`updated`/`removed`/`verified`/`subdomains_discovered`, `web_scan.started`/`done`/`stopped`/`failed`/`stop_requested`, `integration.oidc_connected`/`_disconnected`, `auth.oidc_login`/`oidc_refused`, `incident.opened`/`updated`/`action_*`/`action_requested`/`evidence_exported`/`member_disabled`/`api_key_revoked`, `detection_rule.created`/`enabled`/`disabled`/`removed`, `compliance.attested`/`attestation_removed`, `cloud.report_imported`, `vulnerability.exported`, `report.subscribed`/`unsubscribed`, `member.scope_changed`.
 `org.created`, `auth.login`, `auth.saml_login`, `auth.mfa_enabled`, `auth.password_changed`, `member.invited`, `member.password_reset`, `policy.created`, `pr.opened`, `pr.analyzed` (métadonnées `engines`), `pr.analysis_unavailable`, `pr.analysis_failed`, `pr.feedback_posted`/`_failed`, `pr.rescan_requested`, `remediation.created`/`_failed`, `agent_policy.updated`, `agent.action_allow`/`_deny`/`_require_approval`, `deploy.authorized`/`warning`/`blocked`/`requires_approval`, `scim.user_provisioned`/`_deactivated`/`_reactivated`, `integration.{github,linear,slack,gitlab,jira,scim,saml}_connected`/`_disconnected`, `integration.github_link_refused`, `settings.analysis_updated`, `repository.settings_updated`, `audit.exported`.

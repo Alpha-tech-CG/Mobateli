@@ -24,6 +24,9 @@ import {
   KeySquare,
   Globe,
   LogIn,
+  ListChecks,
+  Siren,
+  Gauge,
   UserRound,
   FolderGit2,
   SlidersHorizontal,
@@ -32,9 +35,12 @@ import { api, clearToken, getSession, getToken } from "@/lib/api";
 
 const NAV = [
   { href: "/dashboard", label: "Vue d'ensemble", icon: LayoutDashboard },
+  { href: "/executive", label: "Direction", icon: Gauge },
   { href: "/vulnerabilities", label: "Vulnérabilités", icon: Bug },
   { href: "/assets", label: "Actifs", icon: Boxes },
   { href: "/web-targets", label: "Applications web", icon: Globe },
+  { href: "/incidents", label: "Incidents", icon: Siren },
+  { href: "/compliance", label: "Conformité", icon: ListChecks },
   { href: "/pull-requests", label: "Pull requests", icon: GitPullRequest },
   { href: "/scans", label: "Analyser un dépôt", icon: ScanSearch },
   { href: "/repositories", label: "Dépôts", icon: FolderGit2 },

@@ -817,3 +817,101 @@ export const oidcConnectionSchema = z.object({
   jitProvisioning: z.boolean().default(false),
 });
 export type OidcConnectionInput = z.infer<typeof oidcConnectionSchema>;
+
+// ─── Detect & Respond, Compliance, cloud import, executive (phase C) ──────
+
+export const ingestEventsSchema = z.object({
+  /** codegate (our format), cloudtrail ({ Records: [...] }) or ecs (Elastic Common Schema). */
+  format: z.enum(["codegate", "cloudtrail", "ecs"]).default("codegate"),
+  payload: z.unknown(),
+});
+
+const groupField = z.enum(["sourceIp", "userRef", "hostRef", "destinationIp"]);
+const eventMatch = z
+  .object({
+    eventType: z.union([z.string().min(1).max(100), z.array(z.string().min(1).max(100)).min(1).max(20)]).optional(),
+    source: z.union([z.string().min(1).max(40), z.array(z.string().min(1).max(40)).min(1).max(20)]).optional(),
+    outcome: z.string().max(20).optional(),
+    minSeverity: z.enum(SEVERITIES).optional(),
+  })
+  .refine((m) => m.eventType !== undefined || m.source !== undefined, "eventType ou source requis");
+const minutes = z.number().int().min(1).max(1440);
+
+export const ruleDefinitionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("single"), match: eventMatch, groupBy: z.array(groupField).max(3).optional() }),
+  z.object({ kind: z.literal("threshold"), match: eventMatch, count: z.number().int().min(2).max(10_000), windowMinutes: minutes, groupBy: z.array(groupField).max(3) }),
+  z.object({
+    kind: z.literal("distinct"),
+    match: eventMatch,
+    field: z.enum(["destinationPort", "destinationIp", "userRef", "hostRef", "sourceIp"]),
+    count: z.number().int().min(2).max(10_000),
+    windowMinutes: minutes,
+    groupBy: z.array(groupField).max(3),
+  }),
+  z.object({ kind: z.literal("sequence"), first: eventMatch, firstCount: z.number().int().min(1).max(10_000), then: eventMatch, windowMinutes: minutes, groupBy: z.array(groupField).max(3) }),
+]);
+
+export const createDetectionRuleSchema = z.object({
+  code: z.string().trim().regex(/^[A-Z][A-Z0-9]{1,15}-\d{1,4}$/, "Format : ABC-123"),
+  name: z.string().trim().min(3).max(200),
+  severity: z.enum(SEVERITIES),
+  mitre: z.array(z.string().regex(/^T\d{4}(\.\d{3})?$/)).max(10).default([]),
+  definition: ruleDefinitionSchema,
+});
+
+export const updateDetectionRuleSchema = z.object({ enabled: z.boolean() });
+
+export const INCIDENT_STATUSES = ["open", "investigating", "contained", "closed", "false_positive"] as const;
+
+export const incidentsQuerySchema = z.object({
+  status: z.union([z.enum(INCIDENT_STATUSES), z.literal("active"), z.literal("all")]).default("active"),
+  severity: z.enum(SEVERITIES).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
+
+export const updateIncidentSchema = z
+  .object({
+    status: z.enum(INCIDENT_STATUSES),
+    assigneeId: z.string().uuid().nullable(),
+    resolution: z.string().trim().min(3).max(2000),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: "empty_update" });
+
+export const incidentNoteSchema = z.object({ text: z.string().trim().min(1).max(2000) });
+
+export const incidentActionSchema = z.object({
+  action: z.enum(["notify_slack", "create_ticket", "export_evidence", "disable_member", "revoke_api_key"]),
+  /** Member id or API key id for disable_member / revoke_api_key. */
+  target: z.string().uuid().optional(),
+});
+
+export const eventsQuerySchema = z.object({
+  type: z.string().max(100).optional(),
+  source: z.string().max(40).optional(),
+  ip: z.string().max(64).optional(),
+  user: z.string().max(255).optional(),
+  hours: z.coerce.number().int().min(1).max(720).default(24),
+  limit: z.coerce.number().int().min(1).max(500).default(200),
+});
+
+export const attestationSchema = z.object({
+  status: z.enum(["compliant", "partial", "non_compliant", "not_applicable"]),
+  note: z.string().trim().max(2000).nullable().default(null),
+  evidenceUrl: z.string().trim().url().max(500).nullable().default(null),
+  team: z.string().trim().max(100).nullable().default(null),
+  /** Re-review date; at most 2 years ahead. */
+  reviewBy: z.string().datetime().nullable().default(null),
+});
+
+export const prowlerImportSchema = z.object({
+  /** Prowler JSON report (OCSF or classic), 20 MB max. */
+  report: z.string().min(2).max(20_000_000),
+});
+
+export const reportSubscriptionSchema = z.object({ frequency: z.enum(["weekly", "monthly"]).nullable() });
+
+export const memberScopeSchema = z.object({
+  /** ABAC: teams this member is limited to; empty = every team. */
+  scopeTeams: z.array(z.string().trim().min(1).max(100)).max(20),
+});
