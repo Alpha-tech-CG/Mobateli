@@ -18,6 +18,7 @@ import { DEFAULT_SLA, dueDate, slaFor } from "../lib/vuln-hub.js";
 import { createVulnerabilityTicket, TicketError } from "../lib/vuln-tickets.js";
 import { organizationScore } from "../analysis/priority.js";
 import { applyRepositoryVerdict } from "../lib/verdicts.js";
+import { assetScopeWhere, teamScope, vulnScopeWhere } from "../lib/scope.js";
 
 /** Vulnerability Hub (extension plateforme §4.6). */
 
@@ -122,8 +123,10 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
     const orgId = req.principal.organizationId;
     const q = vulnerabilitiesQuerySchema.parse(req.query);
     await ensureOrgAssets(orgId);
+    const scope = vulnScopeWhere(await teamScope(req.principal));
     const where: Prisma.VulnerabilityWhereInput = {
       organizationId: orgId,
+      AND: [scope],
       ...(q.status === "active" ? { status: { in: [...ACTIVE] } } : q.status === "all" ? {} : { status: q.status }),
       ...(q.severity ? { severity: q.severity } : {}),
       ...(q.source ? { source: q.source } : {}),
@@ -149,20 +152,23 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
   app.get("/api/v1/vulnerabilities/summary", { preHandler: [app.authenticate] }, async (req) => {
     const orgId = req.principal.organizationId;
     await ensureOrgAssets(orgId);
+    const teams = await teamScope(req.principal);
+    const vScope = vulnScopeWhere(teams);
+    const aScope = assetScopeWhere(teams);
     const now = new Date();
     const since = new Date(now.getTime() - 90 * DAY);
     const [open, byStatus, closed, assets, exposedCritical] = await Promise.all([
       prisma.vulnerability.findMany({
-        where: { organizationId: orgId, status: { in: [...ACTIVE] } },
+        where: { organizationId: orgId, status: { in: [...ACTIVE] }, AND: [vScope] },
         select: { severity: true, priorityScore: true, dueAt: true, assetId: true, source: true },
       }),
-      prisma.vulnerability.groupBy({ by: ["status"], where: { organizationId: orgId }, _count: { _all: true } }),
+      prisma.vulnerability.groupBy({ by: ["status"], where: { organizationId: orgId, AND: [vScope] }, _count: { _all: true } }),
       prisma.vulnerability.findMany({
-        where: { organizationId: orgId, status: "fixed", resolvedAt: { gte: since }, dueAt: { not: null } },
+        where: { organizationId: orgId, status: "fixed", resolvedAt: { gte: since }, dueAt: { not: null }, AND: [vScope] },
         select: { resolvedAt: true, dueAt: true, firstSeenAt: true, severity: true },
       }),
-      prisma.asset.count({ where: { organizationId: orgId, status: "active" } }),
-      prisma.asset.count({ where: { organizationId: orgId, status: "active", criticality: { lte: 2 }, internetFacing: true } }),
+      prisma.asset.count({ where: { organizationId: orgId, status: "active", AND: [aScope] } }),
+      prisma.asset.count({ where: { organizationId: orgId, status: "active", criticality: { lte: 2 }, internetFacing: true, AND: [aScope] } }),
     ]);
 
     const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
@@ -194,7 +200,7 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
 
   app.get("/api/v1/vulnerabilities/:id", { preHandler: [app.authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const v = await prisma.vulnerability.findFirst({ where: { id, organizationId: req.principal.organizationId }, include });
+    const v = await prisma.vulnerability.findFirst({ where: { id, organizationId: req.principal.organizationId, AND: [vulnScopeWhere(await teamScope(req.principal))] }, include });
     if (!v) return reply.code(404).send({ error: "not_found" });
     return { vulnerability: v };
   });
@@ -205,7 +211,7 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
     async (req, reply) => {
       const { id } = req.params as { id: string };
       const body = updateVulnerabilitySchema.parse(req.body);
-      const v = await prisma.vulnerability.findFirst({ where: { id, organizationId: req.principal.organizationId }, include });
+      const v = await prisma.vulnerability.findFirst({ where: { id, organizationId: req.principal.organizationId, AND: [vulnScopeWhere(await teamScope(req.principal))] }, include });
       if (!v) return reply.code(404).send({ error: "not_found" });
       const res = await applyChange(v, body, req.principal);
       if (res.error) return reply.code(res.error === "forbidden" ? 403 : 422).send({ error: res.error });
@@ -234,7 +240,7 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
     async (req) => {
       const body = bulkVulnerabilitySchema.parse(req.body);
       const vulns = await prisma.vulnerability.findMany({
-        where: { id: { in: body.ids }, organizationId: req.principal.organizationId },
+        where: { id: { in: body.ids }, organizationId: req.principal.organizationId, AND: [vulnScopeWhere(await teamScope(req.principal))] },
         include,
       });
       const change: UpdateVulnerabilityInput = {
@@ -271,6 +277,8 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
     async (req, reply) => {
       const { id } = req.params as { id: string };
       const { provider } = vulnerabilityTicketSchema.parse(req.body);
+      const visible = await prisma.vulnerability.count({ where: { id, organizationId: req.principal.organizationId, AND: [vulnScopeWhere(await teamScope(req.principal))] } });
+      if (!visible) return reply.code(404).send({ error: "not_found" });
       try {
         const ticket = await createVulnerabilityTicket(config, req.principal.organizationId, id, provider);
         await recordAudit({

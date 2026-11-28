@@ -34,6 +34,9 @@ import { vulnerabilityRoutes } from "./routes/vulnerabilities.js";
 import { apiKeyRoutes } from "./routes/api-keys.js";
 import { scanTargetRoutes } from "./routes/scan-targets.js";
 import { oidcRoutes } from "./routes/oidc.js";
+import { detectionRoutes } from "./routes/detection.js";
+import { complianceRoutes } from "./routes/compliance.js";
+import { executiveRoutes } from "./routes/executive.js";
 import { getRedis } from "./lib/redis.js";
 import { createJobs } from "./lib/jobs.js";
 
@@ -118,6 +121,13 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(assetRoutes);
   await app.register(apiKeyRoutes);
   await app.register(scanTargetRoutes);
+  await app.register(complianceRoutes);
+  await app.register(async (instance) => {
+    await detectionRoutes(instance, config);
+  });
+  await app.register(async (instance) => {
+    await executiveRoutes(instance, config);
+  });
   await app.register(async (instance) => {
     await vulnerabilityRoutes(instance, config);
   });

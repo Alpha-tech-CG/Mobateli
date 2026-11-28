@@ -19,6 +19,7 @@ enum Role {
   admin
   security_manager
   devops
+  soc_analyst
   developer
   auditor
   viewer
@@ -133,33 +134,39 @@ model Organization {
   // defaults live in @codegate/shared (analysisSettingsSchema); null = defaults.
   analysisSettings Json?
 
-  users              User[]
-  repositories       Repository[]
-  policies           Policy[]
-  auditEvents        AuditEvent[]
-  installations      GithubInstallation[]
-  linearConnection   LinearConnection?
-  slackConnection    SlackConnection?
-  gitlabConnection   GitlabConnection?
-  jiraConnection     JiraConnection?
-  scimToken          ScimToken?
-  samlConnection     SamlConnection?
-  agentPolicies      AgentPolicy[]
-  servers            Server[]
-  bruteforcePolicies BruteForcePolicy[]
-  bruteforceTargets  BruteForceTarget[]
-  backupJobs         BackupJob[]
-  approvalRequests   ApprovalRequest[]
-  findingExceptions  FindingException[]
-  ruleFeedback       RuleFeedback[]
-  ruleSettings       RuleSetting[]
-  auditReports       AuditReport[]
-  assets             Asset[]
-  vulnerabilities    Vulnerability[]
-  apiKeys            ApiKey[]
-  slaPolicy          SlaPolicy?
-  scanTargets        ScanTarget[]
-  oidcConnection     OidcConnection?
+  users               User[]
+  repositories        Repository[]
+  policies            Policy[]
+  auditEvents         AuditEvent[]
+  installations       GithubInstallation[]
+  linearConnection    LinearConnection?
+  slackConnection     SlackConnection?
+  gitlabConnection    GitlabConnection?
+  jiraConnection      JiraConnection?
+  scimToken           ScimToken?
+  samlConnection      SamlConnection?
+  agentPolicies       AgentPolicy[]
+  servers             Server[]
+  bruteforcePolicies  BruteForcePolicy[]
+  bruteforceTargets   BruteForceTarget[]
+  backupJobs          BackupJob[]
+  approvalRequests    ApprovalRequest[]
+  findingExceptions   FindingException[]
+  ruleFeedback        RuleFeedback[]
+  ruleSettings        RuleSetting[]
+  auditReports        AuditReport[]
+  assets              Asset[]
+  vulnerabilities     Vulnerability[]
+  apiKeys             ApiKey[]
+  slaPolicy           SlaPolicy?
+  scanTargets         ScanTarget[]
+  oidcConnection      OidcConnection?
+  securityEvents      SecurityEvent[]
+  detectionRules      DetectionRule[]
+  incidents           Incident[]
+  attestations        ComplianceAttestation[]
+  metricSnapshots     MetricSnapshot[]
+  reportSubscriptions ReportSubscription[]
 
   @@map("organizations")
 }
@@ -176,6 +183,8 @@ model User {
   mfaEnabled        Boolean   @default(false)
   // TOTP secret, encrypted at rest (AES-256-GCM). Null until MFA is set up.
   mfaSecret         String?
+  /// ABAC (extension plateforme §8.1): teams this member is limited to; empty = every team.
+  scopeTeams        String[]  @default([])
   // Set once the user proved they own the mailbox (link or invite/reset).
   emailVerifiedAt   DateTime?
   // Sessions issued before this instant are rejected (password reset).
@@ -1333,4 +1342,146 @@ model OidcConnection {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("oidc_connections")
+}
+
+// ─── Detect & Respond, Compliance Center, executive view (phase C) ─────────
+
+/// One normalized security event (ECS-like) received from a source the
+/// organization connected: WAF, IdP, cloud audit log, application, agent.
+model SecurityEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  assetId         String?  @db.Uuid
+  eventTime       DateTime
+  /// waf | firewall | idp | cloudtrail | app | agent | edr | proxy | vpn | other
+  source          String
+  /// authentication_failed, authentication_success, waf_block, port_probe…
+  eventType       String
+  outcome         String?
+  severity        Severity @default(info)
+  sourceIp        String?
+  destinationIp   String?
+  destinationPort Int?
+  userRef         String?
+  hostRef         String?
+  message         String?
+  /// Truncated original event, secrets masked at ingestion.
+  raw             Json?
+  createdAt       DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, eventTime])
+  @@index([organizationId, eventType, eventTime])
+  @@map("security_events")
+}
+
+/// A detection rule written by the organization (built-in rules live in code).
+model DetectionRule {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  code           String
+  name           String
+  severity       Severity
+  mitre          String[] @default([])
+  /// Validated definition: threshold | distinct | sequence | single.
+  definition     Json
+  enabled        Boolean  @default(true)
+  createdById    String?  @db.Uuid
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, code])
+  @@map("detection_rules")
+}
+
+/// An incident opened by a detection rule (or by hand). Same rule + same
+/// group (IP, account…) while it is open = the same incident, extended.
+model Incident {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  ruleCode       String?
+  groupKey       String?
+  title          String
+  severity       Severity
+  mitre          String[]  @default([])
+  /// open | investigating | contained | closed | false_positive
+  status         String    @default("open")
+  assigneeId     String?   @db.Uuid
+  eventIds       String[]  @default([])
+  /// [{ at, kind, actor?, text, data? }]
+  timeline       Json
+  firstEventAt   DateTime
+  lastEventAt    DateTime
+  closedAt       DateTime?
+  resolution     String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+  @@index([organizationId, ruleCode, groupKey])
+  @@map("incidents")
+}
+
+/// A control the platform cannot measure by itself (organisational,
+/// physical…), declared by the organization with its evidence.
+model ComplianceAttestation {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  framework      String
+  controlCode    String
+  /// compliant | partial | non_compliant | not_applicable
+  status         String
+  note           String?
+  evidenceUrl    String?
+  team           String?
+  attestedById   String?   @db.Uuid
+  /// Attestations lapse: re-review after this date.
+  reviewBy       DateTime?
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, framework, controlCode])
+  @@map("compliance_attestations")
+}
+
+/// Daily snapshot of the headline indicators, for trends.
+model MetricSnapshot {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  day             DateTime @db.Date
+  score           Int
+  openBySeverity  Json
+  overdue         Int
+  slaCompliance   Int?
+  exposedCritical Int
+  incidentsOpen   Int
+  compliance      Json
+  createdAt       DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, day])
+  @@map("metric_snapshots")
+}
+
+/// A member asking for the executive summary by e-mail.
+model ReportSubscription {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  userId         String    @db.Uuid
+  /// weekly (Monday) | monthly (1st)
+  frequency      String
+  lastSentAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId])
+  @@map("report_subscriptions")
 }

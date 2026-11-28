@@ -97,6 +97,7 @@ export async function organizationRoutes(app: FastifyInstance, config: AppConfig
           role: true,
           mfaEnabled: true,
           active: true,
+          scopeTeams: true,
           createdAt: true,
         },
         orderBy: { createdAt: "asc" },

@@ -4,6 +4,8 @@ import { recordAudit } from "./audit.js";
 import { notifySlack } from "./notify.js";
 import { ensureOrgAssets, syncBackupJob } from "./assets.js";
 import { purgeOrphanPullRequestScopes, refreshThreatIntel } from "./vuln-hub.js";
+import { sendDueSummaries, takeSnapshot } from "./metrics.js";
+import { runDetection } from "./detection-runner.js";
 import { remindExpiringExceptions } from "./exceptions.js";
 
 const HOUR = 3_600_000;
@@ -22,6 +24,7 @@ export interface MaintenanceSummary {
   };
   alerts: { missingBackups: number; silentAgents: number; expiringExceptions: number; overdueVulnerabilities: number };
   hub: { newAssets: number; backupsRechecked: number; cves: number; rescored: number };
+  executive: { snapshots: number; summariesSent: number; eventsPurged: number };
 }
 
 /**
@@ -109,6 +112,19 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
   // Best effort per item: the hub must never stop retention or the other alerts.
   for (const org of orgs) newAssets += await ensureOrgAssets(org.id).catch(() => 0);
 
+  // ── Detect & Respond, executive view (phase C) ──
+  // Events are kept 90 days (or less if the retention setting is shorter).
+  const eventsPurged = await prisma.securityEvent
+    .deleteMany({ where: { eventTime: { lt: before(Math.min(90, config.RETENTION_DAYS)) } } })
+    .then((r) => r.count)
+    .catch(() => 0);
+  let snapshots = 0;
+  for (const org of orgs) {
+    await runDetection(org.id, config.ENCRYPTION_KEY, now).catch(() => undefined);
+    if (await takeSnapshot(org.id, now).then(() => true).catch(() => false)) snapshots++;
+  }
+  const summariesSent = await sendDueSummaries(config, now).catch(() => 0);
+
   // Backup freshness is time-based: re-evaluate so a stopped job shows up.
   const allJobs = await prisma.backupJob.findMany({ select: { id: true } });
   for (const job of allJobs) await syncBackupJob(job.id, now).catch(() => undefined);
@@ -150,6 +166,7 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
   const expiring = await remindExpiringExceptions(config.ENCRYPTION_KEY, now);
 
   return {
+    executive: { snapshots, summariesSent, eventsPurged },
     hub: { newAssets, backupsRechecked: allJobs.length, cves: intel.cves, rescored: intel.rescored },
     purged: {
       pullRequests: pullRequests.count,

@@ -11,6 +11,7 @@ const ROLES: { value: Role; label: string }[] = [
   { value: "admin", label: "Admin" },
   { value: "security_manager", label: "Security Manager" },
   { value: "devops", label: "DevOps / Infrastructure" },
+  { value: "soc_analyst", label: "Analyste SOC" },
   { value: "developer", label: "Developer" },
   { value: "auditor", label: "Auditor" },
   { value: "viewer", label: "Viewer" },
@@ -58,6 +59,16 @@ function Members() {
     setError(null);
     try {
       await api(`/api/v1/organization/members/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+    } catch (err) {
+      setError(errorText(err));
+    }
+    load();
+  }
+
+  async function setScope(id: string, scopeTeams: string[]) {
+    setError(null);
+    try {
+      await api(`/api/v1/organization/members/${id}/scope`, { method: "PUT", body: JSON.stringify({ scopeTeams }) });
     } catch (err) {
       setError(errorText(err));
     }
@@ -164,6 +175,7 @@ function Members() {
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="px-4 py-2 font-medium">Membre</th>
                 <th className="px-4 py-2 font-medium">Rôle</th>
+                <th className="px-4 py-2 font-medium">Périmètre</th>
                 <th className="px-4 py-2 font-medium">MFA</th>
                 <th className="px-4 py-2 font-medium">Statut</th>
               </tr>
@@ -190,6 +202,24 @@ function Members() {
                       </select>
                     ) : (
                       ROLES.find((r) => r.value === m.role)?.label
+                    )}
+                  </td>
+                  <td className="px-4 py-2 text-xs">
+                    {m.role === "owner" || m.role === "admin" ? (
+                      <span className="text-muted-foreground">tout</span>
+                    ) : canManage ? (
+                      <input
+                        defaultValue={(m.scopeTeams ?? []).join(", ")}
+                        placeholder="toutes les équipes"
+                        title="Équipes visibles par ce membre (séparées par des virgules) ; vide = toutes"
+                        onBlur={(e) => {
+                          const teams = e.target.value.split(",").map((t) => t.trim()).filter(Boolean);
+                          if (teams.join(",") !== (m.scopeTeams ?? []).join(",")) void setScope(m.id, teams);
+                        }}
+                        className={`${inputClass} w-40 py-1`}
+                      />
+                    ) : (
+                      (m.scopeTeams ?? []).join(", ") || "toutes les équipes"
                     )}
                   </td>
                   <td className={`px-4 py-2 text-xs ${m.mfaEnabled ? "text-success" : "text-muted-foreground"}`}>

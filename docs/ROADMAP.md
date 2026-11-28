@@ -106,7 +106,18 @@ Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plat
   - [ ] Checkov / KICS en worker pour aller au-delà des règles maison (nécessite les binaires dans l'image worker)
   - [ ] Documents OpenAPI au format YAML (pas de parseur YAML dans l'API aujourd'hui)
   - [ ] Tests d'intégration Web Shield / OIDC sur base réelle
-- [ ] **Phase C — Cloud, conformité, détection** : connecteurs AWS / Azure / GCP lecture seule (Prowler), NIS2 / RGPD / PCI DSS / CIS v8 / ASVS, ingestion d'événements + règles MITRE ATT&CK, incidents, tableau de bord direction, ABAC
+- [x] **Phase C — Cloud, conformité, détection** (migration `20261128140000_detection_compliance_executive`)
+  - [x] Compliance Center : catalogue versionné ISO 27001, CIS Controls v8, NIS2, RGPD art. 32, PCI DSS v4, OWASP ASVS L1 ; mesure par le hub, par signaux et par attestation avec preuve et revue ; page Conformité
+  - [x] Ingestion d'événements (format CodeGate, CloudTrail, ECS), masquage, rétention 90 j
+  - [x] Moteur de détection (single, threshold, distinct, sequence), 8 règles intégrées mappées MITRE ATT&CK, règles personnalisées
+  - [x] Incidents : regroupement, chronologie, assignation, notes, rôle `soc_analyst` ; actions Slack / ticket / preuves, désactivation de membre et révocation de clé sous approbation
+  - [x] Posture cloud par import de rapports Prowler (OCSF / classique) → actifs cloud + hub
+  - [x] Tableau de bord direction, relevé quotidien, tendance 90 j, export Excel / CSV, synthèse e-mail hebdomadaire / mensuelle
+  - [x] ABAC par équipe
+  - [ ] Connecteurs cloud directs (rôle IAM / Reader / Viewer) et Prowler exécuté par CodeGate dans un worker
+  - [ ] Collecte de journaux par l'agent serveur (auth.log, Fail2ban) et connecteurs Okta / Entra ID
+  - [ ] Actions sur systèmes tiers (pare-feu, WAF, EDR, IdP) — reportées par principe (§11)
+  - [ ] Tests d'intégration détection / conformité sur base réelle
 - [ ] **Phase D — Automatisation avancée** : DAST actif sous approbation, dérive IaC, connecteurs EDR / pare-feu, remédiation automatisée
 
 ## Reste à faire (post-MVP)

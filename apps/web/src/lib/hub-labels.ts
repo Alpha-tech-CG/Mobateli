@@ -27,6 +27,7 @@ export const VULN_SOURCE_LABEL: Record<VulnSource, string> = {
   infra: "Serveur",
   backup: "Sauvegarde",
   web: "Application web",
+  cloud: "Cloud",
 };
 
 export const CRITICALITY_LABEL: Record<number, string> = {

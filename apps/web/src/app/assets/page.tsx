@@ -159,6 +159,7 @@ function Inventory() {
         <div className="grid gap-6 lg:grid-cols-2">
           <AddAsset onDone={load} />
           <ImportCsv onDone={load} />
+          <ImportProwler onDone={load} />
         </div>
       ) : null}
     </div>
@@ -218,6 +219,60 @@ function AddAsset({ onDone }: { onDone: () => void }) {
         </select>
         <button className="col-span-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">Ajouter</button>
       </form>
+      {message ? <p className="mt-2 text-xs text-muted-foreground">{message}</p> : null}
+    </Card>
+  );
+}
+
+function ImportProwler({ onDone }: { onDone: () => void }) {
+  const [report, setReport] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const ERR: Record<string, string> = {
+    invalid_json: "Le fichier n'est pas du JSON valide.",
+    not_prowler: "Ce fichier n'est pas un rapport Prowler (JSON OCSF ou JSON classique).",
+    no_findings: "Le rapport ne contient aucun contrôle.",
+    report_too_large: "Rapport trop volumineux (20 Mo maximum).",
+  };
+
+  async function submit() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const r = await api<{ provider: string; account: string; failed: number; passed: number; resources: number; created: number; fixed: number }>(
+        "/api/v1/cloud/prowler-import",
+        { method: "POST", body: JSON.stringify({ report }) },
+      );
+      setMessage(`${r.provider.toUpperCase()} ${r.account} : ${r.failed} contrôle(s) en échec sur ${r.resources} ressource(s), ${r.passed} réussi(s) — ${r.created} nouvelle(s) vulnérabilité(s), ${r.fixed} corrigée(s).`);
+      setReport("");
+      onDone();
+    } catch (err) {
+      setMessage(err instanceof ApiError ? (ERR[err.code] ?? errorText(err)) : errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card className="p-5 lg:col-span-2">
+      <h2 className="font-semibold">Importer un rapport cloud (Prowler)</h2>
+      <p className="mb-3 text-xs text-muted-foreground">
+        Lancez Prowler chez vous avec un rôle en lecture seule (<code>prowler aws --output-formats json-ocsf</code>, ou azure / gcp /
+        kubernetes) puis chargez le fichier JSON : vos identifiants cloud ne quittent jamais votre environnement. Chaque import
+        remplace l&apos;état précédent du compte ; ce qui ne remonte plus en échec est marqué corrigé.
+      </p>
+      <input
+        type="file"
+        accept=".json,.ocsf.json,application/json"
+        className="mb-2 block text-sm"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (file) setReport(await file.text());
+        }}
+      />
+      <button disabled={!report || busy} onClick={() => void submit()} className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50">
+        {busy ? "Import…" : "Importer"}
+      </button>
       {message ? <p className="mt-2 text-xs text-muted-foreground">{message}</p> : null}
     </Card>
   );

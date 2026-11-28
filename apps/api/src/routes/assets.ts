@@ -12,6 +12,7 @@ import { recordAudit } from "../lib/audit.js";
 import { ensureOrgAssets, recordAssetChange } from "../lib/assets.js";
 import { recomputePriorities } from "../lib/vuln-hub.js";
 import { csvRecords } from "../lib/csv.js";
+import { assetScopeWhere, teamScope, vulnScopeWhere } from "../lib/scope.js";
 
 /** Asset Inventory (extension plateforme §4.1). */
 
@@ -41,10 +42,12 @@ export async function assetRoutes(app: FastifyInstance) {
     const orgId = req.principal.organizationId;
     const q = assetsQuerySchema.parse(req.query);
     await ensureOrgAssets(orgId);
+    const teams = await teamScope(req.principal);
 
     const assets = await prisma.asset.findMany({
       where: {
         organizationId: orgId,
+        AND: [assetScopeWhere(teams)],
         ...(q.type ? { type: q.type } : {}),
         ...(q.status ? { status: q.status } : { status: { not: "deleted" } }),
         ...(q.team ? { team: q.team } : {}),
@@ -55,7 +58,7 @@ export async function assetRoutes(app: FastifyInstance) {
     });
     const counts = await prisma.vulnerability.groupBy({
       by: ["assetId", "severity"],
-      where: { organizationId: orgId, status: { in: ["open", "in_progress"] } },
+      where: { organizationId: orgId, status: { in: ["open", "in_progress"] }, AND: [vulnScopeWhere(teams)] },
       _count: { _all: true },
       _max: { priorityScore: true },
     });
@@ -79,7 +82,7 @@ export async function assetRoutes(app: FastifyInstance) {
   app.get("/api/v1/assets/:id", { preHandler: [app.authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const asset = await prisma.asset.findFirst({
-      where: { id, organizationId: req.principal.organizationId },
+      where: { id, organizationId: req.principal.organizationId, AND: [assetScopeWhere(await teamScope(req.principal))] },
       include: {
         parent: { select: { id: true, name: true, type: true } },
         children: { orderBy: [{ status: "asc" }, { name: "asc" }] },
@@ -105,7 +108,7 @@ export async function assetRoutes(app: FastifyInstance) {
       const { id } = req.params as { id: string };
       const orgId = req.principal.organizationId;
       const body = updateAssetSchema.parse(req.body);
-      const asset = await prisma.asset.findFirst({ where: { id, organizationId: orgId } });
+      const asset = await prisma.asset.findFirst({ where: { id, organizationId: orgId, AND: [assetScopeWhere(await teamScope(req.principal))] } });
       if (!asset) return reply.code(404).send({ error: "not_found" });
       if (body.ownerUserId) {
         const owner = await prisma.user.findFirst({ where: { id: body.ownerUserId, organizationId: orgId }, select: { id: true } });
@@ -251,7 +254,7 @@ export async function assetRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, app.requireRole(...MANAGE)] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const asset = await prisma.asset.findFirst({ where: { id, organizationId: req.principal.organizationId } });
+      const asset = await prisma.asset.findFirst({ where: { id, organizationId: req.principal.organizationId, AND: [assetScopeWhere(await teamScope(req.principal))] } });
       if (!asset) return reply.code(404).send({ error: "not_found" });
       if (!asset.externalKey.startsWith("manual:")) return reply.code(409).send({ error: "asset_managed_by_module" });
       await prisma.asset.delete({ where: { id } });

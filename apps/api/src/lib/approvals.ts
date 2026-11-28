@@ -4,7 +4,7 @@ import { notifySlack } from "./notify.js";
 
 const TTL_MS = 24 * 3_600_000;
 
-export type ApprovalKind = "agent_action" | "deployment";
+export type ApprovalKind = "agent_action" | "deployment" | "incident_action";
 
 /** Effective status: a pending request past its deadline is expired. */
 export function effectiveStatus(r: { status: string; expiresAt: Date }, now = new Date()): string {
