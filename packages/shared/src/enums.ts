@@ -49,6 +49,10 @@ export const FINDING_STATUSES = [
   "acknowledged",
   "resolved",
   "false_positive",
+  // Risk consciously accepted, with a reason and an expiry date.
+  "accepted_risk",
+  // Covered by an approved exception (set by the analysis, not by hand).
+  "suppressed",
 ] as const;
 export type FindingStatus = (typeof FINDING_STATUSES)[number];
 
@@ -90,3 +94,31 @@ export const DEPLOY_DECISIONS = [
   "requires_approval",
 ] as const;
 export type DeployDecision = (typeof DEPLOY_DECISIONS)[number];
+
+/** Asset Inventory (extension plateforme §4.1). */
+export const ASSET_TYPES = [
+  "repository",
+  "server",
+  "container",
+  "service",
+  "domain",
+  "url",
+  "api",
+  "cloud_resource",
+  "database",
+  "backup",
+] as const;
+export type AssetType = (typeof ASSET_TYPES)[number];
+
+export const ASSET_STATUSES = ["active", "inactive", "deleted", "quarantined"] as const;
+export type AssetStatus = (typeof ASSET_STATUSES)[number];
+
+/** Vulnerability Hub lifecycle (extension plateforme §4.6). */
+export const VULN_STATUSES = ["open", "in_progress", "fixed", "accepted", "false_positive"] as const;
+export type VulnStatus = (typeof VULN_STATUSES)[number];
+
+export const VULN_SOURCES = ["pr", "repo_scan", "infra", "backup"] as const;
+export type VulnSourceName = (typeof VULN_SOURCES)[number];
+
+export const API_KEY_SCOPES = ["read", "write"] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];

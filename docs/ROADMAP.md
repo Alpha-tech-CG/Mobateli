@@ -50,11 +50,60 @@ Avancement par rapport au plan Phase 1 du cahier des charges §14.
 - [x] SCIM 2.0 (provisioning d'utilisateurs, `User.active`)
 - [x] SAML SSO (SP par org : métadonnées, login, ACS)
 
+## Étape 8 — Mise en ligne & extension infra 🚧
+- [x] API serverless sur Vercel + Neon (migrations au build)
+- [x] Analyse des PR sans Redis (`ANALYSIS_MODE=inline`, idempotence en base)
+- [x] **Infra Shield** : agent VPS en lecture seule, règles ports/SSH/firewall/Docker/mises à jour, score, page Serveurs
+- [x] **BruteForce Shield** : verrouillage progressif compte + IP sur l'auth CodeGate, politiques, cibles vérifiées, tests login / énumération
+- [ ] BruteForce Shield (suite) : tests OTP et reset password, CAPTCHA après N échecs
+- [x] **Backup Shield** : déclaration des exécutions, chiffrement / SHA-256 / rétention / immutabilité, revérification d'intégrité, restauration PostgreSQL isolée, score de récupération, découverte dans l'agent
+- [ ] Backup Shield (suite) : restauration MySQL / MongoDB, alerte proactive « sauvegarde manquante » (cron), lecture directe des réglages S3 Object Lock
+- [x] Écran « Connecter GitHub » (installation, choix des dépôts, révocation) — reste : créer l'App GitHub et renseigner ses clés en production
+- [x] Faux positifs mémorisés (US02), vulnérabilités connues OSV + paquets inexistants (US04), prompt injection (§10.5)
+- [x] Sessions de 12 h, MFA obligatoire pour owner/admin (§10.2), page Sécurité du compte
+
+## Étape 9 — Conformité & exploitation ✅
+- [x] RGPD : export complet, effacement de l'organisation / du compte, rétention 365 j (audit 730 j)
+- [x] Hébergement UE réel : API et site à Francfort (fra1), à côté de la base Neon
+- [x] Page de sécurité publique (`/security`)
+- [x] Maintenance quotidienne (Vercel Cron) : purge + alertes sauvegarde manquante / agent silencieux
+- [x] Dossier de preuves étendu à l'infrastructure, au brute force et aux sauvegardes
+- [x] Audit TLS dans l'agent (v1.2)
+- [x] Webhook Linear (synchronisation des issues de remédiation)
+- [x] CI GitHub Actions (typecheck, tests unitaires, tests d'intégration Postgres/Redis, build web)
+
+## Étape 10 — Workflows humains & multi-écosystèmes ✅
+- [x] Approbations humaines : actions d'agents (US06) et déploiements (US05), expiration 24 h, page Approbations
+- [x] Gestion des membres : rôles, désactivation, garde-fous (§12.1)
+- [x] Révocation guidée des secrets + preuve de remédiation (US03)
+- [x] Dépendances PyPI et Go (extraction, typosquatting, OSV, paquets inexistants)
+- [x] GitLab : analyse du vrai diff des MR, statut de commit et note (feedback équivalent à GitHub)
+
+## Étape 11 — Moteur Rust ✅
+- [x] `services/scan-engine` : secrets + SAST sur arbre syntaxique (oxc) pour JS/TS, compilé en WebAssembly et exécuté dans l'API (repli TypeScript automatique)
+- [x] Construction sans installation locale (image Docker officielle `rust`), tests Rust et build WebAssembly dans la CI
+
+## Étapes 12+ — Extension plateforme de cybersécurité ⬜
+Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plateforme-cybersecurite.md) §9.
+- [x] **Phase A — Inventaire et consolidation**
+  - [x] Modèles `Asset` / `AssetRelation` / `AssetChange` (migration `20261128100000_asset_inventory_vuln_hub`) ; actifs créés automatiquement pour dépôts, serveurs, cibles web, sauvegardes ; conteneurs et services en écoute dérivés des rapports de l'agent, avec historique d'apparition / disparition
+  - [x] Vulnerability Hub : index unifié PR / dépôt / serveur / sauvegarde, déduplication par empreinte, correction et régression détectées automatiquement, reprise des données existantes à la première lecture
+  - [x] Score de priorité explicable (sévérité / CVSS, CISA KEV, EPSS, exposition, criticité, données sensibles, correctif), CVE issues d'OSV
+  - [x] Attribution (personne / équipe), SLA par sévérité, alerte Slack de dépassement (maintenance quotidienne), score global d'organisation
+  - [x] Verdicts synchronisés : faux positif ⇄ suppression mémorisée, risque accepté ⇄ acceptation Infra Shield
+  - [x] Tickets Linear / Jira / **GitHub Issues** depuis une vulnérabilité (permission App `issues: write` ajoutée au manifeste — les installations existantes doivent l'accepter)
+  - [x] Clés d'API d'organisation (`cgk_…`, lecture / écriture, expiration, révocation)
+  - [x] Pages Vulnérabilités, Actifs (+ fiche, import CSV), Clés d'API
+  - [ ] Tests d'intégration du hub sur base réelle (à écrire et passer avec Postgres)
+- [ ] **Phase B — Surface externe et IaC** : `ScanTarget` générique, Web Shield passif (en-têtes, cookies, CORS, TLS, fichiers exposés), OpenAPI, Terraform / Kubernetes / Helm, sous-domaines (CT), rôle `devops`, SSO OIDC
+- [ ] **Phase C — Cloud, conformité, détection** : connecteurs AWS / Azure / GCP lecture seule (Prowler), NIS2 / RGPD / PCI DSS / CIS v8 / ASVS, ingestion d'événements + règles MITRE ATT&CK, incidents, tableau de bord direction, ABAC
+- [ ] **Phase D — Automatisation avancée** : DAST actif sous approbation, dérive IaC, connecteurs EDR / pare-feu, remédiation automatisée
+
 ## Reste à faire (post-MVP)
-- [ ] Moteur de scan Rust avancé (`services/scan-engine`)
-- [ ] Observabilité (OpenTelemetry), CI/CD, déploiement UE
-- [ ] Enrichissement IA (triage via Claude), détection de prompt injection
-- [ ] SAML : poster dans le dépôt GitLab (statut/commentaire MR), feedback GitLab-like
+- [ ] Observabilité (OpenTelemetry, Sentry) — nécessite un compte
+- [ ] Facturation Stripe — nécessite un compte
+- [x] Création de l'App GitHub en un clic depuis CodeGate (flux manifeste, clés chiffrées) — reste : cliquer sur « Créer l'App sur GitHub »
+- [ ] Enrichissement IA des explications via Gemini — nécessite une clé API
 
 ---
 

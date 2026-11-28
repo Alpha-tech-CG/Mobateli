@@ -6,7 +6,7 @@ CodeGate est une plateforme SaaS B2B qui sécurise le code généré par IA (Cur
 
 CodeGate ne remplace pas GitHub, Vercel ou Linear — **il les sécurise.** Chaque pull request générée par IA devient une décision de sécurité claire : **autoriser, corriger, bloquer ou escalader vers un humain.**
 
-📖 Spécification complète : [`docs/cahier-des-charges.md`](docs/cahier-des-charges.md) · Guide dev : [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · API : [`docs/API.md`](docs/API.md)
+📖 Spécification complète : [`docs/cahier-des-charges.md`](docs/cahier-des-charges.md) · Extensions : [infra / brute force / sauvegardes](docs/cahier-extension-infra-bruteforce-backup.md), [plateforme de cybersécurité](docs/cahier-extension-plateforme-cybersecurite.md) · Guide dev : [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · API : [`docs/API.md`](docs/API.md)
 
 ---
 
@@ -97,7 +97,7 @@ Détails, variables d'environnement, intégrations (GitHub App, Linear, Vercel, 
 
 ## Tests
 
-**49 tests** : 35 unitaires (moteurs, policy, agent guard, builders Linear/Jira/Slack…) + 14 d'intégration bout en bout (parcours HTTP réels via `app.inject`).
+**110 tests** : 76 unitaires (moteurs, policy, agent guard, builders Linear/Jira/Slack…) + 18 d'intégration bout en bout (parcours HTTP réels via `app.inject`) + 16 pour le moteur Rust (`cargo test` dans `services/scan-engine`).
 
 ```bash
 pnpm --filter @codegate/api test                 # tests unitaires
