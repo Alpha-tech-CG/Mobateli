@@ -117,7 +117,7 @@ Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plat
   - [ ] Connecteurs cloud directs (rôle IAM / Reader / Viewer) et Prowler exécuté par CodeGate dans un worker
   - [ ] Collecte de journaux par l'agent serveur (auth.log, Fail2ban) et connecteurs Okta / Entra ID
   - [ ] Actions sur systèmes tiers (pare-feu, WAF, EDR, IdP) — reportées par principe (§11)
-  - [ ] Tests d'intégration détection / conformité sur base réelle
+  - [x] Tests d'intégration détection / conformité / import Prowler (`routes.itest.ts`, CI Postgres)
 - [x] **Phase D — Automatisation avancée** (migration `20261128160000_active_dast_remediation`)
   - [x] DAST actif léger (GET, marqueurs inertes : XSS réfléchie, erreur SQL, redirection ouverte) ; staging / développement direct, toute autre cible sous approbation à usage unique
   - [x] Import des rapports OWASP ZAP (JSON) par cible vérifiée → hub
@@ -128,7 +128,7 @@ Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plat
   - [ ] Dérive IaC ↔ réel (nécessite les connecteurs cloud directs)
   - [ ] Connecteurs EDR / pare-feu (Fortinet, Palo Alto, pfSense), Bitbucket, Azure DevOps, marketplace — nécessitent des comptes de test
   - [ ] PR de correctif pour d'autres écosystèmes (PyPI, Maven…) et pour les manifestes hors racine
-  - [ ] Tests d'intégration DAST / ZAP / PR de correctif sur base réelle
+  - [x] Tests d'intégration DAST (garde-fous, approbation à usage unique) / ZAP / PR de correctif / Kyverno (`routes.itest.ts`, CI Postgres) — l'exécution réelle d'un scan actif et l'ouverture d'une PR GitHub restent non testées (réseau)
 
 ## Reste à faire (post-MVP)
 - [ ] Observabilité (OpenTelemetry, Sentry) — nécessite un compte

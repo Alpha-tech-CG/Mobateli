@@ -1698,3 +1698,243 @@ test("signup requires accepting the terms, and records which version", async () 
   assert.equal(user.termsVersion, "2026-11-05");
   assert.ok(user.termsAcceptedAt);
 });
+
+// ─── Extension plateforme, phases C et D ─────────────────────────────────
+
+/** A fresh organization and its owner (each test below owns its data). */
+async function newOrg(slug: string) {
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/v1/auth/signup",
+    payload: { email: `owner@${slug}.test`, password: "phase-cd-password-123", name: "Owner", organizationName: `Org ${slug}`, acceptTerms: true },
+  });
+  assert.equal(res.statusCode, 201, res.body);
+  const user = await prisma.user.findUniqueOrThrow({ where: { email: `owner@${slug}.test` } });
+  return { headers: { authorization: `Bearer ${res.json().token as string}` }, organizationId: user.organizationId, userId: user.id };
+}
+
+test("detection: brute force then success opens one incident, a re-run extends it, behaviour rule on a new address", async () => {
+  const org = await newOrg("it-detect");
+  const now = Date.now();
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000);
+  const base = { organizationId: org.organizationId, source: "idp", severity: "info" as const };
+
+  // AUTH-001: 10 failures then a success, same address and account.
+  await prisma.securityEvent.createMany({
+    data: [
+      ...Array.from({ length: 10 }, (_, i) => ({ ...base, eventTime: at(8 - i * 0.5), eventType: "authentication_failed", outcome: "failure", sourceIp: "203.0.113.50", userRef: "ana" })),
+      { ...base, eventTime: at(2), eventType: "authentication_success", outcome: "success", sourceIp: "203.0.113.50", userRef: "ana" },
+      // BEHAV-001: bob always logs in from one address… then from a new one.
+      ...Array.from({ length: 6 }, (_, i) => ({ ...base, eventTime: at(60 * 24 * (i + 1)), eventType: "authentication_success", outcome: "success", sourceIp: "198.51.100.1", userRef: "bob" })),
+      { ...base, eventTime: at(5), eventType: "authentication_success", outcome: "success", sourceIp: "192.0.2.77", userRef: "bob" },
+    ],
+  });
+  const run = await app.inject({ method: "POST", url: "/api/v1/detection/run", headers: org.headers });
+  assert.equal(run.statusCode, 200);
+  const list = async () => (await app.inject({ method: "GET", url: "/api/v1/incidents", headers: org.headers })).json().incidents as { id: string; ruleCode: string; eventCount: number }[];
+  let incidents = await list();
+  const brute = incidents.filter((i) => i.ruleCode === "AUTH-001");
+  assert.equal(brute.length, 1);
+  assert.equal(brute[0]!.eventCount, 11);
+  assert.equal(incidents.filter((i) => i.ruleCode === "BEHAV-001").length, 1, "new address for bob");
+
+  // Same events again: nothing new.
+  const again = (await app.inject({ method: "POST", url: "/api/v1/detection/run", headers: org.headers })).json();
+  assert.deepEqual(again, { opened: 0, extended: 0 });
+
+  // Another success for the same group does not open a duplicate.
+  await prisma.securityEvent.create({ data: { ...base, eventTime: at(1), eventType: "authentication_success", outcome: "success", sourceIp: "203.0.113.50", userRef: "ana" } });
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/detection/run", headers: org.headers })).json().opened, 0);
+  incidents = await list();
+  assert.equal(incidents.filter((i) => i.ruleCode === "AUTH-001").length, 1);
+
+  // Closing needs a conclusion.
+  const noReason = await app.inject({ method: "PATCH", url: `/api/v1/incidents/${brute[0]!.id}`, headers: org.headers, payload: { status: "closed" } });
+  assert.equal(noReason.statusCode, 422);
+  const closed = await app.inject({ method: "PATCH", url: `/api/v1/incidents/${brute[0]!.id}`, headers: org.headers, payload: { status: "closed", resolution: "Connexion confirmée par la titulaire." } });
+  assert.equal(closed.statusCode, 200);
+
+  // Behavioural rule definitions are accepted for custom rules.
+  const custom = await app.inject({
+    method: "POST",
+    url: "/api/v1/detection-rules",
+    headers: org.headers,
+    payload: { code: "ITB-1", name: "Hôte nouveau", severity: "low", definition: { kind: "novelty", match: { eventType: "authentication_success" }, field: "hostRef", windowMinutes: 60, baselineDays: 30, minBaseline: 3, groupBy: ["userRef"] } },
+  });
+  assert.equal(custom.statusCode, 201, custom.body);
+
+  // Ingestion (last: it starts a detection in the background). An event type no
+  // rule uses, and an invalid entry reported by index.
+  const ingest = await app.inject({
+    method: "POST",
+    url: "/api/v1/events",
+    headers: org.headers,
+    payload: { format: "codegate", payload: { events: [{ timestamp: at(1).toISOString(), source: "app", type: "file_read", user: "zoe" }, { type: "missing_source" }] } },
+  });
+  assert.equal(ingest.statusCode, 202);
+  assert.equal(ingest.json().accepted, 1);
+  assert.equal(ingest.json().rejectedCount, 1);
+});
+
+test("compliance: measured controls cannot be self-attested, organisational ones can, with a bounded review", async () => {
+  const org = await newOrg("it-compliance");
+  const list = await app.inject({ method: "GET", url: "/api/v1/compliance", headers: org.headers });
+  assert.equal(list.statusCode, 200);
+  assert.ok((list.json().frameworks as { id: string }[]).some((f) => f.id === "iso27001"));
+  const detail = async () =>
+    (await app.inject({ method: "GET", url: "/api/v1/compliance/iso27001", headers: org.headers })).json().framework.controls as { code: string; manual?: boolean; status: string }[];
+  const controls = await detail();
+  const measured = controls.find((c) => !c.manual)!;
+  assert.ok(measured);
+  assert.equal(controls.find((c) => c.code === "A.6.3")?.status, "not_assessed", "never compliant by default");
+
+  const put = (code: string, payload: Record<string, unknown>) =>
+    app.inject({ method: "PUT", url: `/api/v1/compliance/iso27001/controls/${encodeURIComponent(code)}`, headers: org.headers, payload });
+  assert.equal((await put(measured.code, { status: "compliant" })).statusCode, 422);
+  assert.equal((await put(measured.code, { status: "not_applicable", note: "Hors périmètre" })).statusCode, 200);
+  const far = new Date(Date.now() + 3 * 365 * 86_400_000).toISOString();
+  assert.equal((await put("A.6.3", { status: "compliant", reviewBy: far })).statusCode, 422);
+  assert.equal((await put("A.6.3", { status: "compliant", evidenceUrl: "https://intranet.example.com/formation-2026" })).statusCode, 200);
+  const after = await detail();
+  assert.equal(after.find((c) => c.code === "A.6.3")?.status, "compliant");
+  assert.equal(after.find((c) => c.code === measured.code)?.status, "not_applicable");
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/compliance/nope", headers: org.headers })).statusCode, 404);
+});
+
+test("cloud posture: a Prowler report becomes cloud assets and hub entries, replaced by the next import", async () => {
+  const org = await newOrg("it-prowler");
+  const finding = (code: string, uid: string, status = "FAIL") => ({
+    status_code: status,
+    severity: "High",
+    metadata: { event_code: code },
+    finding_info: { title: code },
+    resources: [{ uid, type: "AwsS3Bucket", region: "eu-west-3" }],
+    cloud: { provider: "aws", account: { uid: "111122223333", name: "it" } },
+  });
+  const upload = (items: unknown[]) => app.inject({ method: "POST", url: "/api/v1/cloud/prowler-import", headers: org.headers, payload: { report: JSON.stringify(items) } });
+  const first = await upload([finding("s3_bucket_public_access", "arn:aws:s3:::it-a"), finding("s3_bucket_default_encryption", "arn:aws:s3:::it-b"), finding("iam_root_mfa_enabled", "root", "PASS")]);
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(first.json().failed, 2);
+  assert.equal(first.json().passed, 1);
+  const active = async () => (await app.inject({ method: "GET", url: "/api/v1/vulnerabilities?source=cloud", headers: org.headers })).json().total as number;
+  assert.equal(await active(), 2);
+  const second = await upload([finding("s3_bucket_public_access", "arn:aws:s3:::it-a")]);
+  assert.equal(second.statusCode, 200);
+  assert.equal(await active(), 1, "what the new report no longer lists is fixed");
+  assert.equal((await upload([{ hello: 1 }])).statusCode, 422);
+});
+
+test("web shield phase D: active scan guard rails and one-shot approval, ZAP import scoped to the target", async () => {
+  const org = await newOrg("it-dast");
+  const created = await app.inject({ method: "POST", url: "/api/v1/scan-targets", headers: org.headers, payload: { name: "App", origin: "https://app.it-dast.example.com" } });
+  assert.equal(created.statusCode, 201, created.body);
+  const id = created.json().target.id as string;
+  const active = () => app.inject({ method: "POST", url: `/api/v1/scan-targets/${id}/active-scans`, headers: org.headers });
+  assert.equal((await active()).json().error, "target_not_verified");
+
+  // Ownership proven (DNS / file proof is covered elsewhere): production ⇒ approval.
+  await prisma.scanTarget.update({ where: { id }, data: { verifiedAt: new Date(), verifiedBy: "dns" } });
+  const asked = await active();
+  assert.equal(asked.statusCode, 202);
+  const approvalId = asked.json().approvalId as string;
+  assert.ok(approvalId);
+  assert.equal((await active()).json().approvalId, approvalId, "a pending request is reused");
+  const pending = (await app.inject({ method: "GET", url: "/api/v1/approvals?status=pending", headers: org.headers })).json().approvals as { id: string; kind: string }[];
+  assert.equal(pending.find((a) => a.id === approvalId)?.kind, "active_scan");
+  // An approval already used allows nothing more: the next request is a new one.
+  await prisma.approvalRequest.update({ where: { id: approvalId }, data: { status: "approved", decidedAt: new Date() } });
+  const next = await active();
+  assert.notEqual(next.json().approvalId, approvalId);
+  const denied = await app.inject({ method: "POST", url: `/api/v1/approvals/${next.json().approvalId}/decision`, headers: org.headers, payload: { decision: "deny", reason: "pas en période de soldes" } });
+  assert.equal(denied.json().status, "denied");
+  assert.equal(await prisma.webScan.count({ where: { targetId: id, mode: "active" } }), 0, "nothing ran without an approval");
+
+  // Staging starts directly — but still inside its scan window.
+  const h = new Date().getUTCHours();
+  await app.inject({ method: "PATCH", url: `/api/v1/scan-targets/${id}`, headers: org.headers, payload: { environment: "staging", windowStartHour: (h + 2) % 24, windowEndHour: (h + 3) % 24 } });
+  const outside = await active();
+  assert.equal(outside.statusCode, 409);
+  assert.equal(outside.json().error, "outside_scan_window");
+
+  // ZAP report: only the target's origin counts.
+  const zap = (site: string, alerts: unknown[]) =>
+    app.inject({ method: "POST", url: `/api/v1/scan-targets/${id}/zap-import`, headers: org.headers, payload: { report: JSON.stringify({ "@version": "2.15.0", site: [{ "@name": site, alerts }] }) } });
+  const xss = { pluginid: "40012", alert: "Cross Site Scripting (Reflected)", riskcode: "3", confidence: "2", desc: "<p>XSS</p>", solution: "<p>Encode</p>", cweid: "79", instances: [{ uri: "https://app.it-dast.example.com/search?q=x", method: "GET", param: "q" }] };
+  const imported = await zap("https://app.it-dast.example.com", [xss, { ...xss, pluginid: "10021", riskcode: "0" }]);
+  assert.equal(imported.statusCode, 200, imported.body);
+  assert.equal(imported.json().alerts, 1);
+  assert.equal(imported.json().created, 1);
+  const webVulns = async () => (await app.inject({ method: "GET", url: "/api/v1/vulnerabilities?source=web", headers: org.headers })).json().total as number;
+  assert.equal(await webVulns(), 1);
+  const other = await zap("https://elsewhere.example.org", [xss]);
+  assert.equal(other.statusCode, 422);
+  assert.equal(other.json().error, "origin_mismatch");
+  assert.equal(await webVulns(), 1, "a report of another site changes nothing");
+  const clean = await zap("https://app.it-dast.example.com", []);
+  assert.equal(clean.json().fixed, 1);
+  assert.equal(await webVulns(), 0);
+  assert.equal((await app.inject({ method: "POST", url: `/api/v1/scan-targets/${id}/zap-import`, headers: org.headers, payload: { report: "{}" } })).statusCode, 422);
+});
+
+test("remediation PR: planned for a vulnerable npm dependency on GitHub, one approval per PR", async () => {
+  const org = await newOrg("it-fixpr");
+  const repo = await prisma.repository.create({ data: { organizationId: org.organizationId, provider: "github", externalId: "it-fixpr-1", name: "it-fixpr/app", installationId: 4242n } });
+  const asset = await prisma.asset.create({ data: { organizationId: org.organizationId, type: "repository", name: repo.name, externalKey: `repository:${repo.id}`, repositoryId: repo.id } });
+  const vuln = (fingerprint: string, sourceRef: Record<string, unknown>) =>
+    prisma.vulnerability.create({
+      data: {
+        organizationId: org.organizationId,
+        assetId: asset.id,
+        fingerprint,
+        source: "repo_scan",
+        scopeKey: repo.id,
+        category: "dependency",
+        ruleId: "DEPENDENCY_VULNERABLE",
+        title: `Dépendance vulnérable : ${String(sourceRef.name)}`,
+        severity: "high",
+        priorityScore: 70,
+        priorityDetail: [],
+        sourceRef: sourceRef as never,
+      },
+    });
+  const npm = await vuln("it-fixpr-npm", { repositoryId: repo.id, ecosystem: "npm", name: "lodash", version: "4.17.11", fixedVersion: "4.17.21" });
+  const pypi = await vuln("it-fixpr-pypi", { repositoryId: repo.id, ecosystem: "pypi", name: "requests", version: "2.0.0", fixedVersion: "2.31.0" });
+
+  const plan = (await app.inject({ method: "GET", url: `/api/v1/vulnerabilities/${npm.id}/fix-pr`, headers: org.headers })).json();
+  assert.equal(plan.available, true);
+  assert.deepEqual([plan.plan.package, plan.plan.from, plan.plan.to, plan.plan.branch], ["lodash", "4.17.11", "4.17.21", "codegate/fix-lodash-4.17.21"]);
+  const refused = (await app.inject({ method: "GET", url: `/api/v1/vulnerabilities/${pypi.id}/fix-pr`, headers: org.headers })).json();
+  assert.deepEqual(refused, { available: false, reason: "ecosystem_not_supported" });
+  assert.equal((await app.inject({ method: "POST", url: `/api/v1/vulnerabilities/${pypi.id}/fix-pr`, headers: org.headers })).statusCode, 409);
+
+  const ask = () => app.inject({ method: "POST", url: `/api/v1/vulnerabilities/${npm.id}/fix-pr`, headers: org.headers });
+  const first = await ask();
+  assert.equal(first.statusCode, 202);
+  assert.equal((await ask()).json().approvalId, first.json().approvalId, "pending request reused");
+  const denied = await app.inject({ method: "POST", url: `/api/v1/approvals/${first.json().approvalId}/decision`, headers: org.headers, payload: { decision: "deny", reason: "montée de version majeure à planifier" } });
+  assert.equal(denied.json().status, "denied");
+  const second = await ask();
+  assert.notEqual(second.json().approvalId, first.json().approvalId, "a denied request does not block a new one");
+  const stored = await prisma.approvalRequest.findUniqueOrThrow({ where: { id: second.json().approvalId } });
+  assert.equal(stored.kind, "remediation_pr");
+  assert.equal((stored.detail as { to?: string }).to, "4.17.21");
+  assert.equal((await prisma.vulnerability.findUniqueOrThrow({ where: { id: npm.id } })).fixPrUrl, null, "nothing opened without approval");
+
+  // Another organization sees nothing.
+  const other = await newOrg("it-fixpr-other");
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/vulnerabilities/${npm.id}/fix-pr`, headers: other.headers })).statusCode, 404);
+});
+
+test("kubernetes admission: Kyverno policies in Audit by default, Enforce on request", async () => {
+  const org = await newOrg("it-kyverno");
+  const audit = await app.inject({ method: "GET", url: "/api/v1/iac/admission-policies", headers: org.headers });
+  assert.equal(audit.statusCode, 200);
+  assert.match(audit.headers["content-type"] as string, /yaml/);
+  assert.equal(audit.body.match(/^kind: ClusterPolicy$/gm)?.length, 6);
+  assert.ok(!audit.body.includes("validationFailureAction: Enforce"));
+  const enforce = await app.inject({ method: "GET", url: "/api/v1/iac/admission-policies?mode=enforce", headers: org.headers });
+  assert.equal(enforce.body.match(/validationFailureAction: Enforce/g)?.length, 6);
+  const json = await app.inject({ method: "GET", url: "/api/v1/iac/admission-policies?format=json", headers: org.headers });
+  assert.equal(json.json().policies.length, 6);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/iac/admission-policies" })).statusCode, 401);
+});
