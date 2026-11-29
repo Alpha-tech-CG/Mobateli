@@ -2033,3 +2033,210 @@ test("backup restore test: command per engine for PostgreSQL, MySQL and MongoDB;
   assert.equal(files.statusCode, 422);
   assert.equal(files.json().error, "restore_engine_unsupported");
 });
+
+// ─── SaaS billing (cahier §9.5) ─────────────────────────────────────────────
+// The main app above runs without STRIPE_SECRET_KEY (self-hosted, no limit).
+// A second app instance is built with billing on and a mocked Stripe client:
+// no network call, no real key — only Stripe's own signing helper is real.
+
+test("billing: self-hosted instance reports billing off and enforces no limit", async () => {
+  const org = await newOrg("it-billing-selfhosted");
+  const res = await app.inject({ method: "GET", url: "/api/v1/billing", headers: org.headers });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().enabled, false);
+  assert.equal(res.json().limits, null);
+  for (let i = 0; i < 3; i++) {
+    const s = await app.inject({ method: "POST", url: "/api/v1/servers/connect", headers: org.headers, payload: { name: `srv-${i}`, environment: "production" } });
+    assert.equal(s.statusCode, 201, s.body);
+  }
+  assert.equal((await app.inject({ method: "POST", url: "/webhooks/stripe", headers: { "content-type": "application/json" }, payload: "{}" })).statusCode, 503);
+});
+
+test("billing: limits, Checkout, Portal and an idempotent signed webhook", async () => {
+  const Stripe = (await import("stripe")).default;
+  const calls: { kind: string; params: unknown; options?: unknown }[] = [];
+  const stripeClient = {
+    customers: {
+      create: async (params: unknown, options?: unknown) => {
+        calls.push({ kind: "customer", params, options });
+        return { id: "cus_it_billing" };
+      },
+    },
+    checkout: {
+      sessions: {
+        create: async (params: unknown) => {
+          calls.push({ kind: "checkout", params });
+          return { id: "cs_it_1", url: "https://checkout.stripe.test/cs_it_1" };
+        },
+      },
+    },
+    billingPortal: {
+      sessions: {
+        create: async (params: unknown) => {
+          calls.push({ kind: "portal", params });
+          return { url: "https://billing.stripe.test/p_it" };
+        },
+      },
+    },
+  };
+  const whsec = "whsec_it_billing_secret";
+  const billingApp = await buildApp(
+    {
+      ...loadConfig(),
+      STRIPE_SECRET_KEY: "sk_test_itbilling",
+      STRIPE_WEBHOOK_SECRET: whsec,
+      STRIPE_PRICE_STARTUP: "price_it_startup",
+      STRIPE_PRICE_BUSINESS: "price_it_business",
+    },
+    { stripeClient },
+  );
+  await billingApp.ready();
+  try {
+    await prisma.authThrottle.deleteMany({});
+    const signup = await billingApp.inject({
+      method: "POST",
+      url: "/api/v1/auth/signup",
+      payload: { email: "owner@it-billing.test", password: "billing-password-123", name: "Owner", organizationName: "Org billing", acceptTerms: true },
+    });
+    assert.equal(signup.statusCode, 201, signup.body);
+    const headers = { authorization: `Bearer ${signup.json().token as string}` };
+    const orgId = (await prisma.user.findUniqueOrThrow({ where: { email: "owner@it-billing.test" } })).organizationId;
+
+    const overview = async () => (await billingApp.inject({ method: "GET", url: "/api/v1/billing", headers })).json();
+    const connect = (name: string) =>
+      billingApp.inject({ method: "POST", url: "/api/v1/servers/connect", headers, payload: { name, environment: "production" } });
+
+    let o = await overview();
+    assert.equal(o.enabled, true);
+    assert.equal(o.plan, "free");
+    assert.equal(o.limits.servers, 1);
+    assert.deepEqual(o.plans.filter((p: { purchasable: boolean }) => p.purchasable).map((p: { id: string }) => p.id), ["startup", "business"]);
+
+    // Free plan: one server, the second is refused with a code and a French message.
+    assert.equal((await connect("srv-1")).statusCode, 201);
+    const refused = await connect("srv-2");
+    assert.equal(refused.statusCode, 402);
+    assert.equal(refused.json().error, "plan_limit_reached");
+    assert.equal(refused.json().resource, "servers");
+    assert.match(refused.json().message, /Limite du plan Free atteinte : 1\/1 serveurs/);
+
+    // Members are limited the same way (free: 3 active members).
+    for (const email of ["m1@it-billing.test", "m2@it-billing.test"]) {
+      const inv = await billingApp.inject({ method: "POST", url: "/api/v1/organization/members", headers, payload: { email, role: "developer" } });
+      assert.equal(inv.statusCode, 201, inv.body);
+    }
+    const fourth = await billingApp.inject({ method: "POST", url: "/api/v1/organization/members", headers, payload: { email: "m3@it-billing.test", role: "developer" } });
+    assert.equal(fourth.statusCode, 402);
+    assert.equal(fourth.json().resource, "members");
+
+    // Checkout: a Stripe customer is created once, with the org in metadata.
+    assert.equal((await billingApp.inject({ method: "POST", url: "/api/v1/billing/checkout", headers, payload: { plan: "enterprise" } })).statusCode, 400);
+    const co = await billingApp.inject({ method: "POST", url: "/api/v1/billing/checkout", headers, payload: { plan: "startup" } });
+    assert.equal(co.statusCode, 200, co.body);
+    assert.equal(co.json().url, "https://checkout.stripe.test/cs_it_1");
+    const checkoutCall = calls.find((c) => c.kind === "checkout")!.params as Record<string, unknown>;
+    assert.equal(checkoutCall.mode, "subscription");
+    assert.equal(checkoutCall.customer, "cus_it_billing");
+    assert.equal(checkoutCall.client_reference_id, orgId);
+    assert.deepEqual(checkoutCall.line_items, [{ price: "price_it_startup", quantity: 1 }]);
+    assert.deepEqual(calls.find((c) => c.kind === "customer")!.options, { idempotencyKey: `codegate-customer-${orgId}` });
+    assert.equal((await prisma.organization.findUniqueOrThrow({ where: { id: orgId } })).stripeCustomerId, "cus_it_billing");
+
+    // Webhook: raw body + stripe-signature, verified by the official SDK.
+    const send = (event: Record<string, unknown>, secret = whsec) => {
+      const payload = JSON.stringify({ object: "event", livemode: false, ...event });
+      return billingApp.inject({
+        method: "POST",
+        url: "/webhooks/stripe",
+        headers: { "content-type": "application/json", "stripe-signature": Stripe.webhooks.generateTestHeaderString({ payload, secret }) },
+        payload,
+      });
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const subscription = (status: string, price: string, extra: Record<string, unknown> = {}) => ({
+      id: "sub_it_1",
+      object: "subscription",
+      customer: "cus_it_billing",
+      status,
+      cancel_at_period_end: false,
+      items: { object: "list", data: [{ id: "si_it", price: { id: price }, current_period_end: now + 30 * 86400 }] },
+      ...extra,
+    });
+
+    const forged = await send({ id: "evt_it_forged", type: "checkout.session.completed", created: now, data: { object: {} } }, "whsec_attacker");
+    assert.equal(forged.statusCode, 401);
+    const unsigned = await billingApp.inject({ method: "POST", url: "/webhooks/stripe", headers: { "content-type": "application/json" }, payload: "{}" });
+    assert.equal(unsigned.statusCode, 401);
+
+    const completed = {
+      id: "evt_it_checkout",
+      type: "checkout.session.completed",
+      created: now,
+      data: {
+        object: {
+          id: "cs_it_1",
+          object: "checkout.session",
+          mode: "subscription",
+          client_reference_id: orgId,
+          customer: "cus_it_billing",
+          subscription: "sub_it_1",
+          payment_status: "paid",
+          metadata: { organizationId: orgId, plan: "startup" },
+        },
+      },
+    };
+    const first = await send(completed);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(first.json().outcome, "processed");
+    // Stripe retries: the same event id is a no-op.
+    const again = await send(completed);
+    assert.equal(again.statusCode, 200);
+    assert.equal(again.json().outcome, "duplicate");
+    assert.equal(await prisma.stripeEvent.count({ where: { id: "evt_it_checkout" } }), 1);
+
+    o = await overview();
+    assert.equal(o.plan, "startup");
+    assert.equal(o.limits.servers, 5);
+    assert.equal((await connect("srv-2")).statusCode, 201);
+
+    // Subscription update moves to business (plan read from the Price).
+    const upd = await send({ id: "evt_it_upd", type: "customer.subscription.updated", created: now + 10, data: { object: subscription("active", "price_it_business") } });
+    assert.equal(upd.json().outcome, "processed");
+    o = await overview();
+    assert.equal(o.plan, "business");
+    assert.equal(o.subscriptionStatus, "active");
+    assert.ok(o.currentPeriodEnd);
+
+    // An older event delivered late never overwrites a newer state.
+    const late = await send({ id: "evt_it_late", type: "customer.subscription.updated", created: now - 100, data: { object: subscription("unpaid", "price_it_startup") } });
+    assert.equal(late.json().outcome, "ignored");
+    assert.equal((await overview()).plan, "business");
+
+    // A subscription for a customer we do not know changes nothing.
+    const foreign = await send({ id: "evt_it_foreign", type: "customer.subscription.updated", created: now + 20, data: { object: subscription("active", "price_it_business", { customer: "cus_someone_else" }) } });
+    assert.equal(foreign.json().outcome, "ignored");
+
+    // A live subscription: Checkout again is refused, Portal is the way.
+    const twice = await billingApp.inject({ method: "POST", url: "/api/v1/billing/checkout", headers, payload: { plan: "business" } });
+    assert.equal(twice.statusCode, 409);
+    assert.equal(twice.json().error, "subscription_exists");
+    const portal = await billingApp.inject({ method: "POST", url: "/api/v1/billing/portal", headers });
+    assert.equal(portal.statusCode, 200, portal.body);
+    assert.equal(portal.json().url, "https://billing.stripe.test/p_it");
+    assert.deepEqual(calls.find((c) => c.kind === "portal")!.params, { customer: "cus_it_billing", return_url: "http://localhost:3000/settings/billing" });
+
+    // Cancellation: back to free. Existing servers stay, new ones are refused.
+    const del = await send({ id: "evt_it_del", type: "customer.subscription.deleted", created: now + 30, data: { object: subscription("canceled", "price_it_business") } });
+    assert.equal(del.json().outcome, "processed");
+    o = await overview();
+    assert.equal(o.plan, "free");
+    assert.equal(o.usage.servers, 2);
+    assert.equal((await connect("srv-3")).statusCode, 402);
+
+    // Audit trail of the synchronisation, without customer payload.
+    const audits = await prisma.auditEvent.findMany({ where: { organizationId: orgId, action: "billing.subscription_synced" } });
+    assert.equal(audits.length, 3);
+  } finally {
+    await billingApp.close();
+  }
+});
