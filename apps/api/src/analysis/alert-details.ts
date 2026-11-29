@@ -208,11 +208,15 @@ function familyOf(f: FindingResult): string {
 const TOKEN = /[A-Za-z0-9_\-+/=.]{16,}/g;
 const KEY_PREFIX = /^(sk[-_]|sk_live_|rk_live_|ghp_|gho_|github_pat_|glpat-|xox[abposr]-|AKIA|ASIA|AIza|eyJ|SG\.|npm_)/;
 
+/** Any token that looks like a credential, masked (kept: its first and last 4 characters). */
+export function maskSecretLike(text: string): string {
+  return text.replace(TOKEN, (t) => (KEY_PREFIX.test(t) || (t.length >= 20 && shannonEntropy(t) >= 3.5) ? maskSecret(t) : t));
+}
+
 /** The flagged line, trimmed and bounded, with anything secret-like masked. */
 export function evidenceOf(line: string | undefined): string | undefined {
   if (line === undefined) return undefined;
-  const masked = line.replace(TOKEN, (t) => (KEY_PREFIX.test(t) || (t.length >= 20 && shannonEntropy(t) >= 3.5) ? maskSecret(t) : t));
-  const trimmed = masked.trim();
+  const trimmed = maskSecretLike(line).trim();
   return trimmed.length > 200 ? `${trimmed.slice(0, 197)}…` : trimmed;
 }
 

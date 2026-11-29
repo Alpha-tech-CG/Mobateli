@@ -60,6 +60,19 @@ export interface FindingDetails {
   reproduction: string;
   /** Why the alert is in observation instead of deciding (noisy rule…). */
   observationReason?: string;
+  /**
+   * Plain-language explanation and fix written by a model (lib/ai-explainer.ts).
+   * Display only: nothing in the score, the decision or the policy reads it.
+   */
+  ai?: AiExplanation;
+}
+
+export interface AiExplanation {
+  explanation: string;
+  fix: string;
+  provider: "claude" | "gemini";
+  model: string;
+  generatedAt: string;
 }
 
 /** A detected secret, with its value masked. */

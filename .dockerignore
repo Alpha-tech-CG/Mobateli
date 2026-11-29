@@ -10,5 +10,4 @@
 !.env.example
 infra/docker/data
 apps/web
-services/ai-engine
 docs

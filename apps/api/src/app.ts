@@ -151,7 +151,7 @@ export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Prom
     await integrationRoutes(instance, config);
     await scmIntegrationRoutes(instance, config);
   });
-  await app.register(findingRoutes);
+  await app.register(findingRoutes, { config });
   await app.register(assetRoutes);
   await app.register(apiKeyRoutes);
   await app.register(async (instance) => scanTargetRoutes(instance, config));

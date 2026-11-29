@@ -141,6 +141,16 @@ export interface FindingDetails {
   observationReason?: string;
   cwe?: string;
   owasp?: string;
+  /** Plain-language explanation written by an AI — display only. */
+  ai?: AiExplanation;
+}
+
+export interface AiExplanation {
+  explanation: string;
+  fix: string;
+  provider: "claude" | "gemini";
+  model: string;
+  generatedAt: string;
 }
 
 /** Per-rule false-positive rate (pilot metric). */

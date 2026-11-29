@@ -120,16 +120,18 @@ pnpm --filter @codegate/api bench -- --engines core,rust --check    # échoue si
 catégorie perd un vrai positif ou gagne un faux positif. Après une
 amélioration, relancer avec `--update-baseline` et committer la baseline.
 
-## 8. Moteur IA (optionnel)
+## 8. Explication IA (optionnel)
 
-```bash
-cd services/ai-engine
-python -m venv .venv && . .venv/Scripts/activate   # Windows
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
-
-`POST /explain` renvoie une explication en langage clair ; sans `ANTHROPIC_API_KEY`, l'explication est déterministe (templates).
+Avec `ANTHROPIC_API_KEY` (modèle `ANTHROPIC_MODEL`, par défaut `claude-opus-5-5`),
+l'API ajoute aux principales alertes d'une PR une explication en langage clair
+et un correctif suggéré (commentaire PR et fiche de l'alerte,
+`POST /api/v1/findings/:id/explain` à la demande). `GEMINI_API_KEY` sert
+d'alternative (`AI_EXPLAIN_PROVIDER=auto|claude|gemini|off`). Sans clé, en cas
+d'erreur ou au-delà de `AI_EXPLAIN_TIMEOUT_MS`, seule l'explication
+déterministe est affichée. L'IA ne décide jamais : ni le score ni la décision
+ne lisent son texte. Le code et les textes du dépôt lui sont envoyés comme
+données délimitées, secrets masqués et taille plafonnée ; une tentative
+d'injection est journalisée (`ai_explainer.injection_attempt`).
 
 ## 9. Intégrations
 
