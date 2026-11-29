@@ -76,10 +76,13 @@ export async function processPrAnalysis(
             countPrOutcome(outcome);
           }
         } catch (err) {
-          countPrOutcome("failed");
-          // BullMQ retries: report only the final failure, not each attempt.
-          if (attempt.last && mode === "queue") {
-            captureError(err, { area: "pr-analysis", tags: { pullRequestId: data.pullRequestId, mode } });
+          // BullMQ retries: count and report only the final failure, not each
+          // attempt. Inline mode reports from jobs.ts (its only attempt).
+          if (attempt.last) {
+            countPrOutcome("failed");
+            if (mode === "queue") {
+              captureError(err, { area: "pr-analysis", tags: { pullRequestId: data.pullRequestId, mode } });
+            }
           }
           throw err;
         }
