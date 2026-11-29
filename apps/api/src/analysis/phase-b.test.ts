@@ -162,9 +162,58 @@ test("openapi: global security covers operations; no scheme at all is high", () 
   assert.deepEqual(none.findings.map((f) => f.checkId), ["api.no_security_scheme"]);
 });
 
-test("openapi: YAML and non-OpenAPI documents are refused with a clear code", () => {
-  assert.throws(() => parseOpenApi("openapi: 3.0.0\npaths: {}"), (e: unknown) => e instanceof OpenApiError && e.message === "yaml_not_supported");
+test("openapi: non-OpenAPI and malformed documents are refused with a clear code", () => {
   assert.throws(() => parseOpenApi('{"hello": 1}'), (e: unknown) => e instanceof OpenApiError && e.message === "not_openapi");
+  assert.throws(() => parseOpenApi('{"openapi": '), (e: unknown) => e instanceof OpenApiError && e.message === "invalid_json");
+  assert.throws(() => parseOpenApi("openapi: 3.0.0\npaths: [unclosed"), (e: unknown) => e instanceof OpenApiError && e.message === "invalid_yaml");
+  assert.throws(() => parseOpenApi("hello: world\n"), (e: unknown) => e instanceof OpenApiError && e.message === "not_openapi");
+});
+
+const YAML_SPEC = [
+  "openapi: 3.0.3",
+  "info: { title: shop, version: '1' }",
+  "servers:",
+  "  - url: http://api.shop.example",
+  "paths:",
+  "  /orders:",
+  "    post:",
+  "      responses: { '200': { description: ok } }",
+  "  /admin/users:",
+  "    get:",
+  "      responses: { '200': { description: ok } }",
+  "",
+].join("\n");
+
+test("openapi: a YAML document gives the same findings as its JSON twin", () => {
+  const json = JSON.stringify({
+    openapi: "3.0.3",
+    info: { title: "shop", version: "1" },
+    servers: [{ url: "http://api.shop.example" }],
+    paths: { "/orders": { post: { responses: { "200": { description: "ok" } } } }, "/admin/users": { get: { responses: { "200": { description: "ok" } } } } },
+  });
+  const fromYaml = analyzeOpenApi(parseOpenApi(YAML_SPEC));
+  const fromJson = analyzeOpenApi(parseOpenApi(json));
+  assert.deepEqual(fromYaml.findings.map((f) => f.checkId).sort(), fromJson.findings.map((f) => f.checkId).sort());
+  assert.ok(fromYaml.findings.some((f) => f.checkId === "api.plain_http_server"));
+  // Swagger 2 in YAML, with leading comments and a document marker.
+  const swagger = parseOpenApi("# exported by the gateway\n---\nswagger: '2.0'\npaths:\n  /x:\n    get: {}\n");
+  assert.equal(swagger.swagger, "2.0");
+});
+
+test("openapi YAML: data only — alias bombs, custom tags and duplicate keys are refused", () => {
+  // "Billion laughs": each level multiplies the previous one by ten.
+  const bomb = ["openapi: 3.0.0", "a: &a [x, x, x, x, x, x, x, x, x, x]"];
+  for (let i = 1; i <= 9; i++) bomb.push(`l${i}: &l${i} [${Array(10).fill(i === 1 ? "*a" : `*l${i - 1}`).join(", ")}]`);
+  bomb.push("paths: {}");
+  assert.throws(() => parseOpenApi(bomb.join("\n")), (e: unknown) => e instanceof OpenApiError && e.message === "invalid_yaml");
+  // Language-specific tags are never constructed: the value stays a plain string.
+  const tagged = parseOpenApi("openapi: 3.0.0\nx: !!js/function 'function(){}'\npaths: {}\n");
+  assert.equal(typeof tagged.x, "string");
+  // Two values for one key: ambiguous, refused.
+  assert.throws(() => parseOpenApi("openapi: 3.0.0\npaths: {}\npaths: {}\n"), (e: unknown) => e instanceof OpenApiError && e.message === "invalid_yaml");
+  // Dates and other YAML 1.1 types stay plain strings (core schema).
+  const doc = parseOpenApi("openapi: 3.0.0\ninfo: { version: 2024-01-01 }\npaths: {}\n");
+  assert.equal((doc.info as { version: unknown }).version, "2024-01-01");
 });
 
 // ─── IaC ──────────────────────────────────────────────────────────────────

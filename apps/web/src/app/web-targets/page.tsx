@@ -21,7 +21,7 @@ const ERRORS: Record<string, string> = {
   private_address: "Cette adresse résout vers un réseau privé : refusé.",
   unresolvable_host: "Ce nom d'hôte ne résout pas.",
   ct_unavailable: "Les journaux Certificate Transparency (crt.sh) ne répondent pas ; réessayez plus tard.",
-  yaml_not_supported: "Seuls les documents OpenAPI au format JSON sont acceptés.",
+  invalid_yaml: "Le document n'est pas du YAML valide (ou il abuse des alias).",
   invalid_json: "Le document n'est pas du JSON valide.",
   not_openapi: "Ce document n'est pas un OpenAPI / Swagger.",
   no_paths: "Le document ne décrit aucune route.",
@@ -415,14 +415,14 @@ function OpenApiCard() {
       <div>
         <h2 className="font-semibold">Analyser un document OpenAPI</h2>
         <p className="text-xs text-muted-foreground">
-          Collez ou chargez un OpenAPI 3 / Swagger 2 au format JSON : opérations sans authentification, routes
+          Collez ou chargez un OpenAPI 3 / Swagger 2 au format JSON ou YAML : opérations sans authentification, routes
           d&apos;administration exposées, serveurs en HTTP, clé d&apos;API dans l&apos;URL, champs sans limite. Le document est lu, jamais
           appelé ni conservé.
         </p>
       </div>
       <input
         type="file"
-        accept=".json,application/json"
+        accept=".json,.yaml,.yml,application/json,application/yaml"
         className="block text-sm"
         onChange={async (e) => {
           const file = e.target.files?.[0];

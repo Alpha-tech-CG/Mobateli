@@ -105,7 +105,7 @@ Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plat
   - [x] Rôle `devops`, SSO OpenID Connect (PKCE, ID token vérifié sans dépendance tierce) ; page SSO
   - [ ] CVE des versions de services exposés : l'agent ne remonte pas encore les versions (évolution de l'agent nécessaire)
   - [ ] Checkov / KICS en worker pour aller au-delà des règles maison (nécessite les binaires dans l'image worker)
-  - [ ] Documents OpenAPI au format YAML (pas de parseur YAML dans l'API aujourd'hui)
+  - [x] Documents OpenAPI au format YAML (bibliothèque `yaml`, schéma core : alias limités, clés dupliquées refusées, tags jamais construits)
   - [ ] Tests d'intégration Web Shield / OIDC sur base réelle
 - [x] **Phase C — Cloud, conformité, détection** (migration `20261128140000_detection_compliance_executive`)
   - [x] Compliance Center : catalogue versionné ISO 27001, CIS Controls v8, NIS2, RGPD art. 32, PCI DSS v4, OWASP ASVS L1 ; mesure par le hub, par signaux et par attestation avec preuve et revue ; page Conformité

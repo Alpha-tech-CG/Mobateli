@@ -1,10 +1,11 @@
+import { parse as parseYaml } from "yaml";
 import type { WebFinding } from "./web.js";
 
 /**
  * Static review of an OpenAPI 3 / Swagger 2 document (extension plateforme
  * §4.3): unauthenticated operations, especially those that change data or
  * look administrative, plain-HTTP servers, API keys in the query string,
- * weak flows, and request bodies without size limits. JSON documents only.
+ * weak flows, and request bodies without size limits. JSON or YAML documents.
  * Pure: the document is read, never executed or called.
  */
 
@@ -18,13 +19,25 @@ const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && 
 
 export class OpenApiError extends Error {}
 
+/**
+ * YAML is read as data only: the core schema (an unknown or
+ * language-specific tag is never constructed, its value stays a string),
+ * duplicate keys refused, and few aliases — a "billion laughs" document is
+ * refused instead of expanded.
+ */
+function readYaml(text: string): unknown {
+  // logLevel "error": an unknown tag is read as a string, without a console warning.
+  return parseYaml(text, { schema: "core", uniqueKeys: true, merge: false, maxAliasCount: 50, prettyErrors: false, logLevel: "error" });
+}
+
 export function parseOpenApi(text: string): Json {
   if (text.length > MAX_BYTES) throw new OpenApiError("document_too_large");
   let doc: unknown;
+  const json = /^\s*[{[]/.test(text);
   try {
-    doc = JSON.parse(text);
+    doc = json ? JSON.parse(text) : readYaml(text);
   } catch {
-    throw new OpenApiError(/^\s*(openapi|swagger)\s*:/m.test(text) ? "yaml_not_supported" : "invalid_json");
+    throw new OpenApiError(json ? "invalid_json" : "invalid_yaml");
   }
   if (!isObj(doc) || (typeof doc.openapi !== "string" && typeof doc.swagger !== "string")) {
     throw new OpenApiError("not_openapi");
