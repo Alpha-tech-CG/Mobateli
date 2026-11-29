@@ -1941,3 +1941,81 @@ test("kubernetes admission: Kyverno policies in Audit by default, Enforce on req
   assert.equal(json.json().policies.length, 6);
   assert.equal((await app.inject({ method: "GET", url: "/api/v1/iac/admission-policies" })).statusCode, 401);
 });
+
+test("hub proof: per-source assurance, to-confirm view, human validation, mitigation, replay guards, environments", async () => {
+  const { syncVulnerabilities } = await import("../lib/vuln-hub.js");
+  const { webVulnItems } = await import("../lib/web-scan.js");
+  const org = await newOrg("it-proof");
+  const asset = await prisma.asset.create({
+    data: { organizationId: org.organizationId, type: "url", name: "dev app", externalKey: "it-proof-url", environment: "development", internetFacing: true },
+  });
+  const finding = (checkId: string, category: "headers" | "dast", severity: "medium" | "high", subject: string, evidence: string) =>
+    ({ checkId, category, severity, title: checkId, detail: "d", recommendation: "r", subject, evidence });
+  await syncVulnerabilities({
+    assetId: asset.id,
+    source: "web",
+    scopeKey: "it-proof-target",
+    items: webVulnItems(
+      [
+        finding("web.csp_missing", "headers", "medium", "content-security-policy", "pas d'en-tête CSP"),
+        finding("DAST_REFLECTED_XSS", "dast", "high", "/search?q=", "GET /search?q=<marqueur> → 200"),
+      ],
+      "it-proof-missing-target",
+      "scan-1",
+    ),
+  });
+  const list = async (query: string) =>
+    (await app.inject({ method: "GET", url: `/api/v1/vulnerabilities?${query}`, headers: org.headers })).json() as { total: number; vulnerabilities: { id: string; ruleId: string; assurance: string; confidence: number; priorityDetail: { factor: string }[] }[] };
+
+  // Observed header: verified; reflected marker: likely, so it waits in "to confirm".
+  const all = (await list("status=active")).vulnerabilities;
+  const csp = all.find((v) => v.ruleId === "web.csp_missing")!;
+  const xss = all.find((v) => v.ruleId === "DAST_REFLECTED_XSS")!;
+  assert.equal(csp.assurance, "verified");
+  assert.ok(csp.confidence >= 75);
+  assert.equal(xss.assurance, "likely");
+  assert.deepEqual((await list("assurance=to_confirm")).vulnerabilities.map((v) => v.id), [xss.id]);
+
+  // Development asset: the priority says so, and the environment filter finds it.
+  assert.ok(xss.priorityDetail.some((f) => f.factor === "environment"));
+  assert.equal((await list("environment=development")).total, 2);
+  assert.equal((await list("environment=production")).total, 0);
+  const summary = (await app.inject({ method: "GET", url: "/api/v1/vulnerabilities/summary", headers: org.headers })).json();
+  assert.equal(summary.toConfirm, 1);
+  assert.equal(summary.byEnvironment.development, 2);
+
+  // A person confirms it: verified, 100, and the next sync keeps that decision.
+  const validate = (id: string, headers: Record<string, string>, payload: Record<string, unknown>) =>
+    app.inject({ method: "POST", url: `/api/v1/vulnerabilities/${id}/validation`, headers, payload });
+  assert.equal((await validate(xss.id, org.headers, { decision: "confirmed", note: "" })).statusCode, 400, "a note is required");
+  const confirmed = await validate(xss.id, org.headers, { decision: "confirmed", note: "rejouée à la main dans le navigateur" });
+  assert.equal(confirmed.statusCode, 200, confirmed.body);
+  assert.deepEqual([confirmed.json().vulnerability.assurance, confirmed.json().vulnerability.confidence], ["verified", 100]);
+  await syncVulnerabilities({
+    assetId: asset.id,
+    source: "web",
+    scopeKey: "it-proof-target",
+    items: webVulnItems([finding("DAST_REFLECTED_XSS", "dast", "high", "/search?q=", "GET /search?q=<marqueur> → 200"), finding("web.csp_missing", "headers", "medium", "content-security-policy", "pas d'en-tête CSP")], "it-proof-missing-target", "scan-2"),
+  });
+  const after = await prisma.vulnerability.findUniqueOrThrow({ where: { id: xss.id } });
+  assert.deepEqual([after.assurance, after.confidence], ["verified", 100]);
+  assert.equal((await list("assurance=to_confirm")).total, 0);
+  assert.ok(await prisma.auditEvent.findFirst({ where: { organizationId: org.organizationId, action: "vulnerability.confirmed", resourceId: xss.id } }));
+
+  // Replay: only web entries with their target; another organization sees nothing.
+  const replay = (id: string, headers: Record<string, string>) => app.inject({ method: "POST", url: `/api/v1/vulnerabilities/${id}/replay`, headers });
+  const gone = await replay(csp.id, org.headers);
+  assert.equal(gone.statusCode, 404);
+  assert.equal(gone.json().error, "target_gone");
+  const other = await newOrg("it-proof-other");
+  assert.equal((await replay(csp.id, other.headers)).statusCode, 404);
+  assert.equal((await validate(csp.id, other.headers, { decision: "confirmed", note: "pas à moi" })).statusCode, 404);
+
+  // Mitigation: a justification, then out of the active list.
+  const patch = (payload: Record<string, unknown>) => app.inject({ method: "PATCH", url: `/api/v1/vulnerabilities/${csp.id}`, headers: org.headers, payload });
+  assert.equal((await patch({ status: "mitigated" })).statusCode, 422);
+  const mitigated = await patch({ status: "mitigated", reason: "CSP posée par le WAF devant l'application" });
+  assert.equal(mitigated.statusCode, 200, mitigated.body);
+  assert.equal((await list("status=mitigated")).total, 1);
+  assert.equal((await list("status=active")).total, 1);
+});

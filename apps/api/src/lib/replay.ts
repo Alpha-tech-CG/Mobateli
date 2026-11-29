@@ -23,6 +23,8 @@ export const REPLAY_COOLDOWN_MS = 5 * 60_000;
 
 export class ReplayError extends Error {}
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const categoryOf = (ruleId: string): WebFinding["category"] =>
   ruleId.startsWith("DAST_") ? "dast" : ruleId.startsWith("api.") ? "api" : ruleId === "web.sensitive_file" ? "exposure" : "headers";
 
@@ -37,7 +39,8 @@ export async function replayVulnerability(organizationId: string, vulnerabilityI
   if (last && Date.now() - new Date(last.at).getTime() < REPLAY_COOLDOWN_MS) throw new ReplayError("replay_cooldown");
 
   const ref = v.sourceRef as Record<string, unknown>;
-  const targetId = typeof ref.scanTargetId === "string" ? ref.scanTargetId : null;
+  // A malformed reference is a gone target, not a database error.
+  const targetId = typeof ref.scanTargetId === "string" && UUID.test(ref.scanTargetId) ? ref.scanTargetId : null;
   const target = targetId ? await prisma.scanTarget.findFirst({ where: { id: targetId, organizationId } }) : null;
   if (!target) throw new ReplayError("target_gone");
   if (!target.verifiedAt) throw new ReplayError("target_not_verified");
