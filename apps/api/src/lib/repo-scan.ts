@@ -14,6 +14,8 @@ import { extractTarGz } from "./repo-archive.js";
 import { repositoryAsset } from "./assets.js";
 import { syncSafely, syncVulnerabilities } from "./vuln-hub.js";
 import { fromCodeAnalysis } from "../analysis/vuln-sources.js";
+import { terraformResources } from "../analysis/terraform.js";
+import { declaredResources } from "../analysis/iac-drift.js";
 
 /**
  * Analysis of a repository's existing code (default branch), on demand or
@@ -146,6 +148,13 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
       engine: base.engine,
       fragility: architecture ? { score: architecture.fragility.score, grade: architecture.fragility.grade } : null,
     };
+    // IaC drift: what the Terraform declares (addresses and security attributes, no code).
+    let terraform: ReturnType<typeof declaredResources> = [];
+    try {
+      terraform = declaredResources(terraformResources(files)).slice(0, 2000);
+    } catch {
+      terraform = [];
+    }
     const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 } as const;
     const findings = [...base.findings].sort((a, b) => order[a.severity] - order[b.severity]);
 
@@ -163,6 +172,7 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
           dependencies: dependencies.filter((d) => d.riskLevel !== "low"),
           suppressed: base.suppressed.length,
           architecture,
+          iac: { terraform },
         } as unknown as Prisma.InputJsonValue,
         finishedAt: new Date(),
       },

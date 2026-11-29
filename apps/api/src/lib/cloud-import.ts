@@ -60,9 +60,11 @@ export async function importCloudReport(organizationId: string, report: CloudRep
   }
 
   // Resources of this account absent from the report: nothing fails any more.
-  const previous = await prisma.asset.findMany({ where: { parentId: account.id, status: "active" }, select: { id: true, externalKey: true } });
+  const previous = await prisma.asset.findMany({ where: { parentId: account.id, status: "active" }, select: { id: true, externalKey: true, attributes: true } });
   for (const a of previous) {
     if (seen.has(a.externalKey)) continue;
+    // Listed by a direct connector: its own sync decides when it is gone.
+    if ((a.attributes as { origin?: string } | null)?.origin === "connector") continue;
     const r = await syncVulnerabilities({ assetId: a.id, source: "cloud", scopeKey: report.accountUid, items: [], now });
     fixed += r.fixed;
     await prisma.asset.update({ where: { id: a.id }, data: { status: "inactive" } });

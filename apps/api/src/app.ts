@@ -36,6 +36,7 @@ import { scanTargetRoutes } from "./routes/scan-targets.js";
 import { oidcRoutes } from "./routes/oidc.js";
 import { detectionRoutes } from "./routes/detection.js";
 import { complianceRoutes } from "./routes/compliance.js";
+import { cloudRoutes } from "./routes/cloud.js";
 import { executiveRoutes } from "./routes/executive.js";
 import { getRedis } from "./lib/redis.js";
 import { createJobs } from "./lib/jobs.js";
@@ -122,6 +123,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(apiKeyRoutes);
   await app.register(async (instance) => scanTargetRoutes(instance, config));
   await app.register(complianceRoutes);
+  await app.register(async (instance) => cloudRoutes(instance, config));
   await app.register(async (instance) => {
     await detectionRoutes(instance, config);
   });

@@ -81,7 +81,7 @@ export function gcpApiFor(key: GcpServiceAccountKey, projectId: string): GcpApi 
   const storage = new Storage({ projectId, credentials, scopes: [READ_ONLY_SCOPE] } as ConstructorParameters<typeof Storage>[0]);
   const sqlAuth = new GoogleAuth({ credentials, scopes: [SQL_SCOPE] });
   return {
-    instances: () => instances.aggregatedListAsync({ project: projectId, maxResults: 500, returnPartialSuccess: true }) as AsyncIterable<[string, { instances?: GcpInstance[] | null }]>,
+    instances: () => instances.aggregatedListAsync({ project: projectId, maxResults: 500 }) as AsyncIterable<[string, { instances?: GcpInstance[] | null }]>,
     firewalls: () => firewalls.listAsync({ project: projectId, maxResults: 500 }) as AsyncIterable<GcpFirewall>,
     buckets: async (pageToken) => {
       const [items, next] = await storage.getBuckets({ autoPaginate: false, maxResults: 500, ...(pageToken ? { pageToken } : {}) });
