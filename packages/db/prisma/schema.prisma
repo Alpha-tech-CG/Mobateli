@@ -562,8 +562,11 @@ model BruteForceTest {
   result       String
   summary      String
   evidence     Json
-  createdById  String?  @db.Uuid
-  createdAt    DateTime @default(now())
+  /// "done", or "running" while a background test (OTP expiry) waits.
+  status       String    @default("done")
+  completedAt  DateTime?
+  createdById  String?   @db.Uuid
+  createdAt    DateTime  @default(now())
 
   target BruteForceTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
 

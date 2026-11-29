@@ -42,6 +42,8 @@ export class ApiError extends Error {
     public code: string,
     /** Human-readable French explanation sent by the API, when it has one. */
     public detail?: string,
+    /** The JSON error body, for callers that need more than the code (CAPTCHA site key…). */
+    public body: Record<string, unknown> | null = null,
   ) {
     super(code);
   }
@@ -99,8 +101,10 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let code = `http_${res.status}`;
     let detail: string | undefined;
+    let errorBody: Record<string, unknown> | null = null;
     try {
       const body = (await res.json()) as { error?: string; message?: string };
+      errorBody = body as Record<string, unknown>;
       if (body.error) code = body.error;
       if (typeof body.message === "string") detail = body.message;
     } catch {
@@ -114,7 +118,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       clearToken();
       window.location.assign("/login");
     }
-    throw new ApiError(res.status, code, detail);
+    throw new ApiError(res.status, code, detail, errorBody);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
