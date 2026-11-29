@@ -6,6 +6,7 @@ import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { useConfirm } from "@/components/confirm";
 import { Card, PageHeader, btn } from "@/components/ui";
+import { IdpLogsCard } from "@/components/idp-logs-card";
 
 export default function IntegrationsPage() {
   return (
@@ -139,6 +140,7 @@ function Integrations() {
       <SlackCard />
       <GitlabCard />
       <JiraCard />
+      <IdpLogsCard />
       <ScimCard />
       <SamlCard />
     </div>
