@@ -32,6 +32,8 @@ export interface PullLimits {
   maxWaitMs: number;
   /** Stop when the provider says fewer requests than this remain. */
   reserve: number;
+  /** Events per page (Okta ≤ 1000, Graph ≤ 999); defaults per provider. */
+  pageSize?: number;
 }
 
 export const DEFAULT_LIMITS: PullLimits = { maxPages: 20, maxEvents: 10_000, maxWaitMs: 10_000, reserve: 5 };
@@ -233,7 +235,7 @@ export async function pullOkta(settings: OktaSettings, secret: string, cursor: O
     u.searchParams.set("limit", String(pageSize));
     return u.toString();
   };
-  let url = safeOktaNext(cursor?.next, settings.domain) ?? first(Math.min(1000, limits.maxEvents));
+  let url = safeOktaNext(cursor?.next, settings.domain) ?? first(Math.min(1000, limits.pageSize ?? 1000, limits.maxEvents));
 
   while (true) {
     const r = await call(url, { method: "GET", headers: { authorization } }, limits, deps);
@@ -259,7 +261,7 @@ export async function pullOkta(settings: OktaSettings, secret: string, cursor: O
       status = "rate_limited";
       break;
     }
-    if (pages >= limits.maxPages || items.length + pageSize > limits.maxEvents) {
+    if (pages >= limits.maxPages || items.length >= limits.maxEvents) {
       status = "partial";
       break;
     }
@@ -338,7 +340,7 @@ async function pullStream(
   deps: Required<ClientDeps>,
 ): Promise<{ items: unknown[]; cursor: EntraStreamCursor; status: PullStatus; pages: number }> {
   const s = STREAMS[key];
-  const top = Math.max(1, Math.min(500, budget.events));
+  const top = Math.max(1, Math.min(limits.pageSize ?? 500, 999, budget.events));
   const fresh = () => {
     const from = new Date(new Date(cursor.since).getTime() - ENTRA_OVERLAP_MS).toISOString();
     return `${GRAPH}${s.path}?$filter=${encodeURIComponent(`${s.field} ge ${from}`)}&$top=${top}`;
@@ -364,7 +366,7 @@ async function pullStream(
     if (!next) return { items, cursor: { since: maxSeen, next: null, pendingSince: null }, status: "ok", pages };
     const pending = { since: cursor.since, next, pendingSince: maxSeen };
     if (quotaLow(r.res.headers, limits.reserve)) return { items, cursor: pending, status: "rate_limited", pages };
-    if (pages >= budget.pages || items.length + top > budget.events) return { items, cursor: pending, status: "partial", pages };
+    if (pages >= budget.pages || items.length >= budget.events) return { items, cursor: pending, status: "partial", pages };
     url = next;
   }
 }

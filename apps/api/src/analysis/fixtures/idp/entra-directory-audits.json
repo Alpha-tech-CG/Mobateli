@@ -1,0 +1,64 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#auditLogs/directoryAudits",
+  "value": [
+    {
+      "id": "Directory_ce5d5a3c-1e8b-4e1c-9b8b-55f1b0e8f6a1",
+      "category": "RoleManagement",
+      "correlationId": "da159bfb-54fa-4092-8a38-5b6a1e7d7a2c",
+      "result": "success",
+      "resultReason": "",
+      "activityDisplayName": "Add member to role",
+      "activityDateTime": "2026-11-28T11:10:00Z",
+      "loggedByService": "Core Directory",
+      "operationType": "Assign",
+      "initiatedBy": { "app": null, "user": { "id": "728309ae-8a8b-4f17-a6cb-1b8c0e9b5a01", "displayName": null, "userPrincipalName": "admin@contoso.com", "ipAddress": "203.0.113.5", "userType": null } },
+      "targetResources": [
+        {
+          "id": "ef7e527d-6c92-4234-8c6d-cf6fdfb57f95",
+          "displayName": null,
+          "type": "User",
+          "userPrincipalName": "Testcontoso@contoso.com",
+          "groupType": null,
+          "modifiedProperties": [
+            { "displayName": "Role.ObjectID", "oldValue": null, "newValue": "\"62e90394-69f5-4237-9190-012177145e10\"" },
+            { "displayName": "Role.DisplayName", "oldValue": null, "newValue": "\"Global Administrator\"" }
+          ]
+        }
+      ],
+      "additionalDetails": []
+    },
+    {
+      "id": "Directory_ab12",
+      "category": "ApplicationManagement",
+      "result": "success",
+      "activityDisplayName": "Add service principal credentials",
+      "activityDateTime": "2026-11-28T11:11:00Z",
+      "loggedByService": "Core Directory",
+      "initiatedBy": { "app": { "appId": null, "displayName": "Automation SP", "servicePrincipalId": "0a1b" }, "user": null },
+      "targetResources": [{ "id": "5f3c", "displayName": "Payroll API", "type": "ServicePrincipal" }]
+    },
+    {
+      "id": "Directory_cd34",
+      "category": "Policy",
+      "result": "success",
+      "activityDisplayName": "Delete conditional access policy",
+      "activityDateTime": "2026-11-28T11:12:00Z",
+      "loggedByService": "Conditional Access",
+      "initiatedBy": { "user": { "userPrincipalName": "admin@contoso.com", "ipAddress": "203.0.113.5" } },
+      "targetResources": [{ "id": "aa11", "displayName": "Require MFA for admins", "type": "Policy" }]
+    },
+    {
+      "id": "Directory_ef56",
+      "category": "GroupManagement",
+      "result": "success",
+      "activityDisplayName": "Add member to group",
+      "activityDateTime": "2026-11-28T11:13:00Z",
+      "loggedByService": "Core Directory",
+      "initiatedBy": { "user": { "userPrincipalName": "admin@contoso.com", "ipAddress": "203.0.113.5" } },
+      "targetResources": [
+        { "id": "u1", "type": "User", "userPrincipalName": "eve@contoso.com" },
+        { "id": "g1", "type": "Group", "displayName": "Tenant Admins" }
+      ]
+    }
+  ]
+}
