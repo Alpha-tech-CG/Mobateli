@@ -67,12 +67,12 @@ export async function initTracing(config: TracingConfig): Promise<boolean> {
       ...(process.env.VERCEL_GIT_COMMIT_SHA ? { "service.version": process.env.VERCEL_GIT_COMMIT_SHA } : {}),
     }),
     spanProcessors: [
-      new BatchSpanProcessor(
+      new BatchSpanProcessor({
         // OTLP convention: the variable is the collector's base URL. Extra
         // headers (an API key) are read by the exporter from
         // OTEL_EXPORTER_OTLP_HEADERS, never logged.
-        new OTLPTraceExporter({ url: `${endpoint.replace(/\/+$/, "")}/v1/traces` }),
-      ),
+        exporter: new OTLPTraceExporter({ url: `${endpoint.replace(/\/+$/, "")}/v1/traces` }),
+      }),
     ],
   });
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());

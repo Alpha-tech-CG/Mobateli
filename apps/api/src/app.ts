@@ -38,7 +38,10 @@ import { detectionRoutes } from "./routes/detection.js";
 import { complianceRoutes } from "./routes/compliance.js";
 import { executiveRoutes } from "./routes/executive.js";
 import { getRedis } from "./lib/redis.js";
-import { createJobs } from "./lib/jobs.js";
+import { createJobs, inlineAnalysesRunning } from "./lib/jobs.js";
+import telemetryPlugin from "./lib/telemetry/fastify.js";
+import { captureError } from "./lib/telemetry/index.js";
+import { getPrAnalysisQueue } from "./queues/pr-analysis.js";
 
 export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   const app = Fastify({
@@ -55,6 +58,17 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
         ? { transport: { target: "pino-pretty" } }
         : {}),
     },
+  });
+
+  // Traces and metrics, each only when configured (cahier §13.1). First, so
+  // every later hook and route runs inside the request span.
+  const redis = getRedis(config.REDIS_URL);
+  await app.register(telemetryPlugin, {
+    metricsToken: config.METRICS_TOKEN,
+    queueDepth:
+      config.ANALYSIS_MODE === "queue"
+        ? () => getPrAnalysisQueue(redis).getJobCounts("waiting", "active", "delayed", "failed")
+        : async () => ({ active: inlineAnalysesRunning() }),
   });
 
   // Security headers: CSP, HSTS, X-Frame-Options… (cahier §13.4).
@@ -81,7 +95,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   });
 
   // Uniform validation errors — surface which field failed, never the value.
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) {
       return reply.code(400).send({
         error: "validation_error",
@@ -100,10 +114,11 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
       return reply.code(statusCode).send({ error: "bad_request" });
     }
     reply.log.error(err);
+    captureError(err, { area: "http", tags: { method: req.method, route: req.routeOptions.url } });
     return reply.code(500).send({ error: "internal_error" });
   });
 
-  const jobs = createJobs(config, getRedis(config.REDIS_URL), app.log);
+  const jobs = createJobs(config, redis, app.log);
 
   await app.register(healthRoutes);
   await app.register(async (instance) => {
