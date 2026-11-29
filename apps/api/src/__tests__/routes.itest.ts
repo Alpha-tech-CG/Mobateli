@@ -2041,6 +2041,8 @@ test("key rotation: legacy and old-key secrets re-encrypted under the new key, i
   const { rotateEncryptedColumns } = await import("../lib/key-rotation.js");
   const K1 = process.env.ENCRYPTION_KEY!;
   const K2 = randomBytesB64();
+  // Platform settings are not tied to an organization: clear a previous run's.
+  await prisma.platformSetting.deleteMany({ where: { key: { startsWith: "it-rotation-" } } });
   const org = await newOrg("it-keys");
 
   // Secrets as an older deployment wrote them: legacy format under K1, and v2 under K1.
@@ -2058,15 +2060,23 @@ test("key rotation: legacy and old-key secrets re-encrypted under the new key, i
   // One corrupted value: reported by id, never blocks the others.
   await prisma.platformSetting.create({ data: { key: "it-rotation-bad", valueEncrypted: "cg2.local-k1.AAAA.AAAA" } });
 
+  // The platform operator is the owner of the oldest organization: make this
+  // test's org the oldest for its duration (restored at the end), and use a
+  // second org's owner for the refusal case.
+  const orgRow = await prisma.organization.findUniqueOrThrow({ where: { id: org.organizationId } });
+  await prisma.organization.update({ where: { id: org.organizationId }, data: { createdAt: new Date("2000-01-01") } });
+  const operator = org.headers;
+  const outsider = await newOrg("it-keys-outsider");
+
   // The operator adds K2 as the current key and keeps K1 as previous.
   crypto.setKeyring(K1, await crypto.buildKeyring({ ENCRYPTION_KEY: K2, ENCRYPTION_KEY_ID: "k2", ENCRYPTION_KEYS_PREVIOUS: `k1:${K1}` }));
 
-  const inventory = await app.inject({ method: "GET", url: "/api/v1/platform/encryption-keys", headers: auth() });
+  const inventory = await app.inject({ method: "GET", url: "/api/v1/platform/encryption-keys", headers: operator });
   assert.equal(inventory.statusCode, 200, inventory.body);
   assert.equal(inventory.json().kekRef, "local-k2");
   assert.ok(inventory.json().stale >= 8);
   // Not the platform operator: refused.
-  assert.equal((await app.inject({ method: "POST", url: "/api/v1/platform/encryption-keys/rotate", headers: org.headers, payload: {} })).statusCode, 403);
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/platform/encryption-keys/rotate", headers: outsider.headers, payload: {} })).statusCode, 403);
   assert.equal((await app.inject({ method: "POST", url: "/api/v1/platform/encryption-keys/rotate", payload: {} })).statusCode, 401);
 
   // Resumable: a run cut short returns a cursor, the next one continues from it.
@@ -2077,7 +2087,7 @@ test("key rotation: legacy and old-key secrets re-encrypted under the new key, i
   const rest = await app.inject({
     method: "POST",
     url: "/api/v1/platform/encryption-keys/rotate",
-    headers: auth(),
+    headers: operator,
     payload: { batchSize: 2, cursor: partial.cursor },
   });
   assert.equal(rest.statusCode, 200, rest.body);
@@ -2122,6 +2132,7 @@ test("key rotation: legacy and old-key secrets re-encrypted under the new key, i
   assert.equal(back.totals.failed, 0);
   assert.ok(back.totals.rotated >= 3);
   crypto.setKeyring(K1, await crypto.buildKeyring({ ENCRYPTION_KEY: K1, ENCRYPTION_KEY_ID: "k1" }));
+  await prisma.organization.update({ where: { id: org.organizationId }, data: { createdAt: orgRow.createdAt } });
   assert.equal(await crypto.openSecret((await prisma.jiraConnection.findUniqueOrThrow({ where: { organizationId: org.organizationId } })).apiTokenEncrypted, K1), "jira-token-it");
 });
 
