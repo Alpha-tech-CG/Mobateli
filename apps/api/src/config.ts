@@ -42,6 +42,12 @@ const envSchema = z.object({
   // ─── Vercel ───────────────────────────────────────────
   VERCEL_WEBHOOK_SECRET: z.string().optional(),
 
+  // ─── Cloud connectors (read-only) ─────────────────────
+  // IAM principal CodeGate's own AWS identity runs as: the customer's role
+  // trusts exactly this ARN (plus the connection's external id). Its
+  // credentials come from the standard AWS chain (env, instance role).
+  CLOUD_AWS_PRINCIPAL_ARN: z.string().regex(/^arn:aws(-[a-z]+)?:iam::\d{12}:(role|user|root)/).optional(),
+
   JWT_SECRET: z.string().min(32, "JWT_SECRET doit faire au moins 32 caractères"),
   // 32-byte key, base64-encoded, for AES-256-GCM at-rest encryption of secrets.
   ENCRYPTION_KEY: z

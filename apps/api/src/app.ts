@@ -38,6 +38,7 @@ import { oidcRoutes } from "./routes/oidc.js";
 import { detectionRoutes } from "./routes/detection.js";
 import { idpLogRoutes } from "./routes/idp-logs.js";
 import { complianceRoutes } from "./routes/compliance.js";
+import { cloudRoutes } from "./routes/cloud.js";
 import { executiveRoutes } from "./routes/executive.js";
 import { billingRoutes, stripeWebhookRoutes } from "./routes/billing.js";
 import { Billing, type BillingStripeClient } from "./lib/billing/billing.js";
@@ -157,6 +158,7 @@ export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Prom
   await app.register(apiKeyRoutes);
   await app.register(async (instance) => scanTargetRoutes(instance, config));
   await app.register(complianceRoutes);
+  await app.register(async (instance) => cloudRoutes(instance, config));
   await app.register(async (instance) => {
     await detectionRoutes(instance, config);
     await idpLogRoutes(instance, config);

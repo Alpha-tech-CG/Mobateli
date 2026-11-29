@@ -335,7 +335,22 @@ Un contrôle est mesuré par les points ouverts du hub (motifs de règles), par 
 |---|---|---|---|
 | POST | `/api/v1/cloud/prowler-import` | owner/admin/security_manager/devops | `{ report }` — rapport Prowler JSON (OCSF ≥ v4, ou JSON classique v3), 20 Mo. Le compte devient un actif, chaque ressource en échec un actif enfant, chaque contrôle en échec une vulnérabilité (origine `cloud`, famille `cloud.<iam\|mfa\|network\|storage\|encryption\|access\|config>.<check>`). L'import remplace l'état précédent du compte |
 
-Les identifiants cloud restent chez le client (Prowler tourne de son côté) ; les connecteurs directs AWS / Azure / GCP sont reportés.
+Avec l'import Prowler, les identifiants cloud restent chez le client. Les connecteurs directs ci-dessous sont l'alternative en lecture seule.
+
+### Connecteurs cloud directs et dérive IaC (phase C / D)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/cloud/connections` | tous | Connexions de l'organisation (jamais de secret ; pour AWS, la relation d'approbation à créer avec l'external id) |
+| POST | `/api/v1/cloud/connections` | owner/admin/security_manager/devops | AWS `{ provider, name, accountId, roleArn, regions[≤6] }` (external id généré) · Azure `{ subscriptionId, tenantId, clientId, clientSecret }` (rôle Reader) · GCP `{ projectId, serviceAccountKey }` (rôle Viewer). Secrets chiffrés AES-256-GCM. 409 si le compte est déjà connecté |
+| PATCH | `/api/v1/cloud/connections/:id` | idem | `{ name?, repositoryIds?, regions?, clientSecret?, serviceAccountKey? }` — dépôts liés pour la dérive, rotation du secret |
+| DELETE | `/api/v1/cloud/connections/:id` | idem | Supprime la connexion (les actifs et constats importés restent) |
+| POST | `/api/v1/cloud/connections/:id/test` | idem | Vérifie les identifiants (AWS : AssumeRole + GetCallerIdentity sur le bon compte) ; `{ ok, identity }` ou `{ ok: false, code, message }` |
+| POST | `/api/v1/cloud/connections/:id/sync` | idem | Inventaire en lecture seule (machines, stockages, bases, groupes de sécurité / NSG / pare-feu, utilisateurs IAM AWS) : chaque ressource devient un actif `cloud_resource`, chaque défaut une vulnérabilité d'origine `cloud` (`cloud.storage.bucket_public`, `cloud.network.admin_port_open`, `cloud.mfa.user_without_mfa`, `cloud.iam.access_key_old`…). Appels paginés, espacés (~20/s), plafonnés (1 500 appels, 2 000 ressources) ; un inventaire partiel ne clôt aucun constat |
+| GET | `/api/v1/cloud/connections/:id/inventory` | tous | Dernier inventaire normalisé (attributs de sécurité uniquement) |
+| GET | `/api/v1/cloud/connections/:id/drift` | tous | Par dépôt lié (dernière analyse terminée) : ressources Terraform `missing`, `changed` (public, chiffrement, versionnement, ports ouverts à Internet, avec fichier et ligne), `unresolved` (nom calculé) ; et `extra` (dans le compte, dans aucun dépôt) |
+
+AWS : la session assumée est restreinte par une politique de session listant les seules actions de lecture utilisées ; le principal CodeGate est `CLOUD_AWS_PRINCIPAL_ARN` (identifiants de la chaîne AWS standard). L'analyse d'un dépôt enregistre désormais les ressources Terraform déclarées (adresse, fichier, ligne, attributs de sécurité littéraux — pas de code).
 
 ## Direction, exports, synthèse e-mail, périmètres (extension plateforme §4.9, §8.1)
 

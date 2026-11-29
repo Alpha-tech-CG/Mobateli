@@ -1114,3 +1114,43 @@ export const memberScopeSchema = z.object({
   /** ABAC: teams this member is limited to; empty = every team. */
   scopeTeams: z.array(z.string().trim().min(1).max(100)).max(20),
 });
+
+// ─── Cloud connectors (read-only) and IaC drift ───────────────────────────
+
+const cloudName = z.string().trim().min(1).max(100);
+export const awsRegionSchema = z.string().regex(/^[a-z]{2}(-gov)?-[a-z]+-\d$/, "région AWS invalide");
+
+export const cloudConnectionCreateSchema = z.discriminatedUnion("provider", [
+  z.object({
+    provider: z.literal("aws"),
+    name: cloudName,
+    accountId: z.string().regex(/^\d{12}$/, "identifiant de compte AWS : 12 chiffres"),
+    roleArn: z.string().regex(/^arn:aws(-[a-z]+)?:iam::\d{12}:role\/[\w+=,.@\/-]{1,512}$/, "ARN de rôle IAM invalide"),
+    regions: z.array(awsRegionSchema).min(1).max(6).default(["eu-west-3"]),
+  }),
+  z.object({
+    provider: z.literal("azure"),
+    name: cloudName,
+    subscriptionId: z.guid(),
+    tenantId: z.guid(),
+    clientId: z.guid(),
+    clientSecret: z.string().min(8).max(512),
+  }),
+  z.object({
+    provider: z.literal("gcp"),
+    name: cloudName,
+    projectId: z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, "identifiant de projet GCP invalide"),
+    /** Service account key file (JSON). */
+    serviceAccountKey: z.string().min(50).max(20_000),
+  }),
+]);
+
+export const cloudConnectionUpdateSchema = z.object({
+  name: cloudName.optional(),
+  /** Repositories whose Terraform describes this account. */
+  repositoryIds: z.array(z.uuid()).max(50).optional(),
+  regions: z.array(awsRegionSchema).min(1).max(6).optional(),
+  /** Rotation of the stored secret (Azure client secret, GCP key). */
+  clientSecret: z.string().min(8).max(512).optional(),
+  serviceAccountKey: z.string().min(50).max(20_000).optional(),
+});
