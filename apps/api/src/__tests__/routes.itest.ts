@@ -376,6 +376,223 @@ test("gitlab: connect token governs the MR webhook", async () => {
   assert.equal(hijack.statusCode, 403);
 });
 
+/**
+ * Bitbucket Cloud / Azure DevOps, end to end with the vendors' HTTP APIs
+ * mocked (globalThis.fetch): connect → repositories imported (list + Asset
+ * Inventory) → signed webhook (bad signature, replay, stale) → PR stored →
+ * analysis run → status + single comment posted back.
+ */
+type FetchCall = { method: string; url: string; body?: string };
+function stubFetch(routes: Record<string, (body?: string) => unknown>): { calls: FetchCall[]; restore: () => void } {
+  const original = globalThis.fetch;
+  const calls: FetchCall[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    if (!url.includes("bitbucket.org") && !url.includes("dev.azure.com") && !url.includes("microsoftonline")) {
+      return original(input as never, init);
+    }
+    calls.push({ method, url, ...(body ? { body } : {}) });
+    const key = Object.keys(routes)
+      .filter((k) => `${method} ${url}`.startsWith(k))
+      .sort((a, b) => b.length - a.length)[0];
+    if (!key) return new Response("{}", { status: 404 });
+    const out = routes[key]!(body);
+    return new Response(typeof out === "string" ? out : JSON.stringify(out), { status: 200 });
+  }) as typeof fetch;
+  return { calls, restore: () => (globalThis.fetch = original) };
+}
+
+const SCM_DIFF =
+  "diff --git a/src/db.js b/src/db.js\n--- a/src/db.js\n+++ b/src/db.js\n@@ -1,1 +1,3 @@\n const db = require('db');\n" +
+  '+const AWS_SECRET_ACCESS_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";\n' +
+  '+db.query("SELECT * FROM users WHERE id = " + req.query.id);\n';
+
+test("bitbucket: connect, signed webhook, analysis fed back as status + one comment", async () => {
+  const { processPrAnalysis } = await import("../workers/pr-analysis.processor.js");
+  const BB = "https://api.bitbucket.org/2.0";
+  const repoUuid = "{11111111-2222-3333-4444-555555555555}";
+  let comments: { id: number; content: { raw: string } }[] = [];
+  const http = stubFetch({
+    [`GET ${BB}/repositories/acme-ws?pagelen=1`]: () => ({ values: [] }),
+    [`GET ${BB}/repositories/acme-ws?pagelen=100`]: () => ({
+      values: [{ uuid: repoUuid, full_name: "acme-ws/payments", mainbranch: { name: "main" } }],
+    }),
+    [`GET ${BB}/repositories/acme-ws/payments/pullrequests/3/diff`]: () => SCM_DIFF,
+    [`POST ${BB}/repositories/acme-ws/payments/commit/`]: () => ({}),
+    [`GET ${BB}/repositories/acme-ws/payments/pullrequests/3/comments`]: () => ({ values: comments }),
+    [`POST ${BB}/repositories/acme-ws/payments/pullrequests/3/comments`]: (b) => {
+      comments = [{ id: 77, content: JSON.parse(b!).content }];
+      return {};
+    },
+    [`PUT ${BB}/repositories/acme-ws/payments/pullrequests/3/comments/77`]: () => ({}),
+  });
+  try {
+    const con = await app.inject({
+      method: "POST",
+      url: "/api/v1/integrations/bitbucket",
+      headers: auth(),
+      payload: { authType: "access_token", workspace: "acme-ws", accessToken: "bb-it-token-0123456789" },
+    });
+    assert.equal(con.statusCode, 201, con.body);
+    const { webhookSecret, webhookUrl, imported } = con.json();
+    assert.equal(imported, 1);
+    const storedConn = JSON.stringify(await prisma.bitbucketConnection.findFirst());
+    assert.ok(!storedConn.includes("bb-it-token") && !storedConn.includes(webhookSecret), "credentials encrypted");
+
+    // Imported repository: in the repo list and the Asset Inventory.
+    const repos = (await app.inject({ method: "GET", url: "/api/v1/repositories", headers: auth() })).json().repositories;
+    const repo = repos.find((r: { name: string }) => r.name === "acme-ws/payments");
+    assert.equal(repo?.provider, "bitbucket");
+    assert.equal(repo.scannable, false);
+    const assets = (await app.inject({ method: "GET", url: "/api/v1/assets", headers: auth() })).json().assets;
+    assert.ok(assets.some((a: { name: string; type: string }) => a.type === "repository" && a.name === "acme-ws/payments"));
+
+    const path = new URL(webhookUrl).pathname;
+    const payload = JSON.stringify({
+      actor: { nickname: "dev1" },
+      repository: { uuid: repoUuid, full_name: "acme-ws/payments", name: "payments" },
+      pullrequest: {
+        id: 3,
+        title: "Add user lookup",
+        description: "",
+        state: "OPEN",
+        author: { nickname: "dev1" },
+        source: { branch: { name: "feat" }, commit: { hash: "abc123def456" } },
+        destination: { branch: { name: "main" }, commit: { hash: "0000aaaa1111" } },
+        updated_on: new Date().toISOString(),
+      },
+    });
+    const sig = (body: string, secret: string = webhookSecret) =>
+      "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+    const send = (body: string, signature: string) =>
+      app.inject({
+        method: "POST",
+        url: path,
+        headers: { "content-type": "application/json", "x-event-key": "pullrequest:created", "x-hub-signature": signature },
+        payload: body,
+      });
+
+    assert.equal((await send(payload, sig(payload, "wrong-secret"))).statusCode, 401);
+    assert.equal((await send(payload, "sha256=deadbeef")).statusCode, 401);
+    const ok = await send(payload, sig(payload));
+    assert.equal(ok.statusCode, 202, ok.body);
+    const replay = await send(payload, sig(payload));
+    assert.equal(replay.json().status, "duplicate");
+    const old = payload.replace(/"updated_on":"[^"]+"/, '"updated_on":"2020-01-01T00:00:00Z"');
+    assert.equal((await send(old, sig(old))).json().error, "stale_delivery");
+
+    const row = await prisma.pullRequest.findFirstOrThrow({
+      where: { repository: { provider: "bitbucket" }, number: 3 },
+      select: { id: true, headSha: true },
+    });
+    assert.equal(row.headSha, "abc123def456");
+
+    await processPrAnalysis(loadConfig(), { pullRequestId: row.id, reason: "opened" });
+    const detail = (await app.inject({ method: "GET", url: `/api/v1/pull-requests/${row.id}`, headers: auth() })).json();
+    assert.ok(["blocked", "warning"].includes(detail.pullRequest.status), detail.pullRequest.status);
+    assert.ok(detail.pullRequest.secretFindings.length >= 1, "the secret in the diff was stored");
+
+    const status = http.calls.find((c) => c.url.includes("/statuses/build"));
+    assert.ok(status, "build status posted");
+    assert.equal(JSON.parse(status.body!).key, "CODEGATE");
+    assert.match(status.url, /commit\/abc123def456\/statuses\/build/);
+
+    // Re-analysis edits the same comment instead of adding one.
+    await processPrAnalysis(loadConfig(), { pullRequestId: row.id, reason: "manual_rescan" });
+    const writes = http.calls.filter((c) => c.url.includes("/comments") && c.method !== "GET").map((c) => c.method);
+    assert.deepEqual(writes, ["POST", "PUT"]);
+  } finally {
+    http.restore();
+  }
+});
+
+test("azure devops: connect, basic-auth service hook, analysis fed back as PR status + one thread", async () => {
+  const { processPrAnalysis } = await import("../workers/pr-analysis.processor.js");
+  const AZ = "https://dev.azure.com/acme-ado";
+  const repoId = "9a1b2c3d-0000-4000-8000-000000000001";
+  const R = `${AZ}/_apis/git/repositories/${repoId}`;
+  const http = stubFetch({
+    [`GET ${AZ}/_apis/projects`]: () => ({ value: [] }),
+    [`GET ${AZ}/_apis/git/repositories?`]: () => ({ value: [] }), // nothing imported up front
+    [`GET ${R}?`]: () => ({ id: repoId, name: "web" }), // first-sight access check
+    [`GET ${R}/pullRequests/12/iterations?`]: () => ({ value: [{ id: 1 }] }),
+    [`GET ${R}/pullRequests/12/iterations/1/changes`]: () => ({
+      changeEntries: [{ changeType: "add", item: { path: "/config.js", objectId: "n1", gitObjectType: "blob" } }],
+    }),
+    [`GET ${R}/blobs/n1`]: () => 'const GITHUB_TOKEN = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";\n',
+    [`POST ${R}/pullRequests/12/statuses`]: () => ({}),
+    [`GET ${R}/pullRequests/12/threads`]: () => ({ value: [] }),
+    [`POST ${R}/pullRequests/12/threads`]: () => ({}),
+  });
+  try {
+    const con = await app.inject({
+      method: "POST",
+      url: "/api/v1/integrations/azure-devops",
+      headers: auth(),
+      payload: { authType: "pat", organization: "acme-ado", pat: "azure-it-pat-0123456789abcdef" },
+    });
+    assert.equal(con.statusCode, 201, con.body);
+    const { webhookUrl, webhookUsername, webhookPassword } = con.json();
+    const stored = JSON.stringify(await prisma.azureDevopsConnection.findFirstOrThrow());
+    assert.ok(!stored.includes(webhookPassword) && !stored.includes("azure-it-pat"), "secrets not stored in clear");
+
+    const payload = JSON.stringify({
+      id: randomUUID(),
+      eventType: "git.pullrequest.created",
+      resource: {
+        repository: { id: repoId, name: "web", project: { name: "Shop" }, defaultBranch: "refs/heads/main" },
+        pullRequestId: 12,
+        status: "active",
+        createdBy: { displayName: "Dev Two", uniqueName: "dev2@acme.test" },
+        title: "Wire config",
+        description: "",
+        targetRefName: "refs/heads/main",
+        lastMergeSourceCommit: { commitId: "f00dfeedf00dfeedf00dfeedf00dfeedf00dfeed" },
+      },
+      createdDate: new Date().toISOString(),
+    });
+    const send = (user: string, pass: string) =>
+      app.inject({
+        method: "POST",
+        url: new URL(webhookUrl).pathname,
+        headers: {
+          "content-type": "application/json",
+          authorization: "Basic " + Buffer.from(`${user}:${pass}`).toString("base64"),
+        },
+        payload,
+      });
+    assert.equal((await send(webhookUsername, "wrong")).statusCode, 401);
+    const ok = await send(webhookUsername, webhookPassword);
+    assert.equal(ok.statusCode, 202, ok.body);
+    assert.equal((await send(webhookUsername, webhookPassword)).json().status, "duplicate");
+
+    const repos = (await app.inject({ method: "GET", url: "/api/v1/repositories", headers: auth() })).json().repositories;
+    assert.ok(repos.some((r: { name: string; provider: string }) => r.name === "Shop/web" && r.provider === "azure_devops"));
+
+    const row = await prisma.pullRequest.findFirstOrThrow({
+      where: { repository: { provider: "azure_devops" }, number: 12 },
+      select: { id: true },
+    });
+    await processPrAnalysis(loadConfig(), { pullRequestId: row.id, reason: "opened" });
+    const pr = await prisma.pullRequest.findUniqueOrThrow({ where: { id: row.id }, include: { secretFindings: true } });
+    assert.ok(pr.secretFindings.length >= 1, "the token in the new file was stored");
+    const status = http.calls.find((c) => c.method === "POST" && c.url.includes("/statuses"));
+    assert.equal(JSON.parse(status!.body!).context.name, "codegate");
+    assert.equal(http.calls.filter((c) => c.method === "POST" && c.url.includes("/threads")).length, 1);
+  } finally {
+    http.restore();
+  }
+});
+
+test("scm webhooks: unknown organization and malformed ids are 404", async () => {
+  for (const url of ["/webhooks/bitbucket/not-a-uuid", `/webhooks/azure-devops/${randomUUID()}`]) {
+    const res = await app.inject({ method: "POST", url, headers: { "content-type": "application/json" }, payload: "{}" });
+    assert.equal(res.statusCode, 404);
+  }
+});
+
 test("members: an admin cannot mint an owner", async () => {
   const invite = await app.inject({
     method: "POST",
