@@ -2019,3 +2019,17 @@ test("hub proof: per-source assurance, to-confirm view, human validation, mitiga
   assert.equal((await list("status=mitigated")).total, 1);
   assert.equal((await list("status=active")).total, 1);
 });
+
+test("backup restore test: command per engine for PostgreSQL, MySQL and MongoDB; files refused", async () => {
+  const org = await newOrg("it-restore-engines");
+  const job = async (type: string) =>
+    (await app.inject({ method: "POST", url: "/api/v1/backups", headers: org.headers, payload: { name: `${type}-daily`, type, frequencyHours: 24 } })).json().backup.id as string;
+  for (const engine of ["postgres", "mysql", "mongodb"]) {
+    const res = await app.inject({ method: "POST", url: `/api/v1/backups/${await job(engine)}/restore-test`, headers: org.headers });
+    assert.equal(res.statusCode, 202, res.body);
+    assert.match(res.json().command, new RegExp(`restore-test --engine ${engine} `));
+  }
+  const files = await app.inject({ method: "POST", url: `/api/v1/backups/${await job("files")}/restore-test`, headers: org.headers });
+  assert.equal(files.statusCode, 422);
+  assert.equal(files.json().error, "restore_engine_unsupported");
+});

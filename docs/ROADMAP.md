@@ -58,7 +58,8 @@ Avancement par rapport au plan Phase 1 du cahier des charges §14.
 - [x] BruteForce Shield (suite) : test OTP (codes faux tolérés avant blocage ou invalidation, réutilisation d'un code valide) et test de réinitialisation (limite des demandes, énumération, jeton déjà utilisé, entropie du jeton) ; bac à sable local vulnérable / durci dans les tests
 - [ ] BruteForce Shield (reste) : CAPTCHA après N échecs, expiration de l'OTP mesurée, simulation d'attaque distribuée, abus d'API
 - [x] **Backup Shield** : déclaration des exécutions, chiffrement / SHA-256 / rétention / immutabilité, revérification d'intégrité, restauration PostgreSQL isolée, score de récupération, découverte dans l'agent
-- [ ] Backup Shield (suite) : restauration MySQL / MongoDB, alerte proactive « sauvegarde manquante » (cron), lecture directe des réglages S3 Object Lock
+- [x] Backup Shield (suite) : restauration isolée MySQL / MariaDB (`mysqldump`, avec ou sans `--databases`) et MongoDB (`mongodump --archive`, avec ou sans `--gzip`), agent 1.1.0 ; alerte « sauvegarde manquante » (maintenance quotidienne, étape 9)
+- [ ] Backup Shield (reste) : lecture directe des réglages S3 Object Lock
 - [x] Écran « Connecter GitHub » (installation, choix des dépôts, révocation) — reste : créer l'App GitHub et renseigner ses clés en production
 - [x] Faux positifs mémorisés (US02), vulnérabilités connues OSV + paquets inexistants (US04), prompt injection (§10.5)
 - [x] Sessions de 12 h, MFA obligatoire pour owner/admin (§10.2), page Sécurité du compte

@@ -33,7 +33,9 @@ export function BackupInstall({ token }: { token: string }) {
       text:
         `${env} codegate-backup --token-file /etc/codegate/backup.token verify --file /tmp/copie.dump.age\n` +
         `${env} codegate-backup --token-file /etc/codegate/backup.token restore-test \\\n` +
-        `  --file /tmp/copie.dump.age --decrypt-cmd 'age -d -i /chemin/cle.txt'`,
+        `  --engine postgres --file /tmp/copie.dump.age --decrypt-cmd 'age -d -i /chemin/cle.txt'
+` +
+        `# --engine mysql (mysqldump, MariaDB avec --image mariadb:11) ou mongodb (mongodump --archive)`,
     },
   ];
 

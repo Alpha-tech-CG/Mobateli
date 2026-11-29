@@ -7,8 +7,9 @@ ever receives metadata (hash, size, protections, timings) — never the backup.
 
   report       after each backup: hash + detected encryption + protections
   verify       re-hash a stored copy and compare with the recorded backups
-  restore-test restore a PostgreSQL dump into a disposable container
-               (--network none, deleted afterwards; production is never used)
+  restore-test restore a PostgreSQL, MySQL/MariaDB or MongoDB dump into a
+               disposable container (--network none, random password,
+               deleted afterwards; production is never used)
 
 Token: --token-file FILE or CODEGATE_BACKUP_TOKEN. API: CODEGATE_URL.
 """
@@ -29,7 +30,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 DEFAULT_URL = "https://codegate-api.vercel.app"
 
 
@@ -204,6 +205,132 @@ def restore_postgres(dump, name):
     return n_tables, n_records, errors
 
 
+MYSQL_SYSTEM = "('mysql','information_schema','performance_schema','sys')"
+
+
+_CLIENT = {}
+
+
+def mysql_client(name):
+    """MariaDB 11+ images ship `mariadb` only; MySQL images ship `mysql` only."""
+    if name not in _CLIENT:
+        r = docker("exec", name, "sh", "-c", "command -v mariadb || command -v mysql")
+        _CLIENT[name] = r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else "mysql"
+    return _CLIENT[name]
+
+
+def mysql_exec(name, password, sql, stdin=None):
+    # The password travels in the exec environment, never on a command line.
+    return subprocess.run(["docker", "exec", "-i", "-e", "MYSQL_PWD=" + password, name,
+                           mysql_client(name), "-uroot", "-N", "-B", "-e", sql],
+                          stdin=stdin, capture_output=True, text=True, check=False)
+
+
+def wait_mysql(name, password):
+    # The image runs a temporary server during init, then restarts: wait for
+    # the end of init, then for the real server.
+    for _ in range(120):
+        logs = docker("logs", name)
+        if "init process done" in (logs.stdout + logs.stderr) and mysql_exec(name, password, "select 1").returncode == 0:
+            return
+        time.sleep(1)
+    raise RuntimeError("MySQL n'a pas démarré")
+
+
+def restore_mysql(dump, name, password):
+    with open(dump, "rb") as f:
+        # A dump made with --databases brings its own CREATE DATABASE / USE.
+        r = subprocess.run(["docker", "exec", "-i", "-e", "MYSQL_PWD=" + password, name,
+                            mysql_client(name), "-uroot", "restore"], stdin=f, capture_output=True, check=False)
+    errors = r.stderr.decode("utf-8", "replace").count("ERROR")
+    tables = mysql_exec(name, password,
+                        "select concat('`', replace(table_schema,'`','``'), '`.`', replace(table_name,'`','``'), '`') "
+                        "from information_schema.tables where table_type = 'BASE TABLE' "
+                        "and table_schema not in " + MYSQL_SYSTEM)
+    names = [t for t in tables.stdout.split("\n") if t.strip()] if tables.returncode == 0 else []
+    n_records = 0
+    # Exact counts, a few tables per query (information_schema only estimates InnoDB rows).
+    for i in range(0, len(names), 50):
+        chunk = names[i:i + 50]
+        q = mysql_exec(name, password, "select " + " + ".join(f"(select count(*) from {t})" for t in chunk))
+        if q.returncode == 0 and q.stdout.strip().isdigit():
+            n_records += int(q.stdout.strip())
+    return len(names), n_records, errors
+
+
+MONGO_ARCHIVE = b"\x6d\xe2\x99\x81"
+
+MONGO_COUNT = (
+    "let c = 0, d = 0;"
+    "db.adminCommand({ listDatabases: 1 }).databases.forEach((x) => {"
+    "  if (['admin', 'local', 'config'].includes(x.name)) return;"
+    "  const s = db.getSiblingDB(x.name);"
+    "  s.getCollectionNames().filter((n) => !n.startsWith('system.')).forEach((n) => { c++; d += s.getCollection(n).countDocuments({}); });"
+    "});"
+    "print(JSON.stringify({ c, d }));"
+)
+
+
+def wait_mongo(name):
+    for _ in range(60):
+        r = docker("exec", name, "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok")
+        if r.returncode == 0 and r.stdout.strip().endswith("1"):
+            return
+        time.sleep(1)
+    raise RuntimeError("MongoDB n'a pas démarré")
+
+
+def restore_mongodb(dump, name):
+    with open(dump, "rb") as f:
+        if f.read(4) != MONGO_ARCHIVE:
+            raise RuntimeError("format attendu : une archive mongodump --archive (éventuellement --gzip)")
+    errors = 0
+    # An archive made with --gzip compresses each collection inside: try both.
+    for extra in ([], ["--gzip"]):
+        with open(dump, "rb") as f:
+            r = subprocess.run(["docker", "exec", "-i", name, "mongorestore", "--archive", "--quiet", *extra],
+                               stdin=f, capture_output=True, check=False)
+        if r.returncode == 0:
+            break
+    else:
+        errors = 1
+    out = docker("exec", name, "mongosh", "--quiet", "--eval", MONGO_COUNT)
+    try:
+        counts = json.loads(out.stdout.strip().splitlines()[-1])
+        return int(counts["c"]), int(counts["d"]), errors
+    except (ValueError, KeyError, IndexError):
+        return 0, 0, errors
+
+
+ENGINES = {
+    "postgres": {"image": "postgres:17", "label": "PostgreSQL"},
+    "mysql": {"image": "mysql:8.4", "label": "MySQL"},
+    "mongodb": {"image": "mongo:8", "label": "MongoDB"},
+}
+
+
+def start_container(engine, name, image, password):
+    env = {
+        "postgres": ["-e", "POSTGRES_PASSWORD=" + password, "-e", "POSTGRES_DB=restore"],
+        "mysql": ["-e", "MYSQL_ROOT_PASSWORD=" + password, "-e", "MYSQL_DATABASE=restore",
+                  "-e", "MARIADB_ROOT_PASSWORD=" + password, "-e", "MARIADB_DATABASE=restore"],
+        "mongodb": [],
+    }[engine]
+    # Isolated: no network, random password, removed afterwards.
+    r = docker("run", "-d", "--rm", "--name", name, "--network", "none", *env, image)
+    if r.returncode != 0:
+        raise RuntimeError("conteneur impossible à démarrer : " + r.stderr[:200])
+
+
+def wait_postgres(name):
+    for _ in range(60):
+        if docker("exec", name, "pg_isready", "-U", "postgres", "-d", "restore").returncode == 0:
+            time.sleep(1)
+            return
+        time.sleep(1)
+    raise RuntimeError("PostgreSQL n'a pas démarré")
+
+
 def cmd_restore_test(args):
     if not shutil.which("docker"):
         sys.exit("CodeGate: Docker est requis pour un test de restauration isolé.")
@@ -214,32 +341,30 @@ def cmd_restore_test(args):
     with tempfile.TemporaryDirectory(prefix="codegate-restore-") as workdir:
         try:
             dump = prepare_dump(args, workdir)
-            # Isolated: no network, random password, removed afterwards.
-            r = docker("run", "-d", "--rm", "--name", name, "--network", "none",
-                       "-e", "POSTGRES_PASSWORD=" + secrets.token_urlsafe(16),
-                       "-e", "POSTGRES_DB=restore", args.image)
-            if r.returncode != 0:
-                raise RuntimeError("conteneur impossible à démarrer : " + r.stderr[:200])
-            for _ in range(60):
-                if docker("exec", name, "pg_isready", "-U", "postgres", "-d", "restore").returncode == 0:
-                    break
-                time.sleep(1)
+            password = secrets.token_urlsafe(16)
+            image = args.image or ENGINES[args.engine]["image"]
+            start_container(args.engine, name, image, password)
+            if args.engine == "postgres":
+                wait_postgres(name)
+                n_tables, n_records, errors = restore_postgres(dump, name)
+            elif args.engine == "mysql":
+                wait_mysql(name, password)
+                n_tables, n_records, errors = restore_mysql(dump, name, password)
             else:
-                raise RuntimeError("PostgreSQL n'a pas démarré")
-            time.sleep(1)
-            n_tables, n_records, errors = restore_postgres(dump, name)
+                wait_mongo(name)
+                n_tables, n_records, errors = restore_mongodb(dump, name)
             if n_tables > 0:
                 result = "success"
                 detail = f"{errors} erreur(s) non bloquante(s)" if errors else None
             else:
-                detail = "aucune table restaurée"
+                detail = "aucune collection restaurée" if args.engine == "mongodb" else "aucune table restaurée"
         except RuntimeError as e:
             detail = str(e)
         finally:
             docker("rm", "-f", name)
     duration = int(time.time() - started)
     post(args, "/api/v1/backups/agent/restore-test", {
-        "engine": "postgres",
+        "engine": args.engine,
         "startedAt": started_iso,
         "completedAt": now_iso(),
         "durationSeconds": duration,
@@ -249,7 +374,9 @@ def cmd_restore_test(args):
         "detail": detail,
     })
     if result == "success":
-        print(f"CodeGate: restauration OK en {duration} s — {n_tables} tables, {n_records} lignes.")
+        unit = ("collections", "documents") if args.engine == "mongodb" else ("tables", "lignes")
+        print(f"CodeGate: restauration {ENGINES[args.engine]['label']} OK en {duration} s — "
+              f"{n_tables} {unit[0]}, {n_records} {unit[1]}.")
     else:
         print(f"CodeGate: ÉCHEC de restauration — {detail}")
         sys.exit(3)
@@ -283,11 +410,14 @@ def main():
     v.add_argument("--file", required=True)
     v.set_defaults(func=cmd_verify)
 
-    t = sub.add_parser("restore-test", help="restauration isolée (PostgreSQL)")
-    t.add_argument("--engine", choices=["postgres"], default="postgres")
-    t.add_argument("--file", required=True, help="dump (.sql, .dump, .gz, chiffré avec --decrypt-cmd)")
+    t = sub.add_parser("restore-test", help="restauration isolée (PostgreSQL, MySQL/MariaDB, MongoDB)")
+    t.add_argument("--engine", choices=list(ENGINES), default="postgres")
+    t.add_argument("--file", required=True,
+                   help="dump : .sql / pg_dump -Fc, mysqldump, mongodump --archive ; .gz accepté ; "
+                        "chiffré avec --decrypt-cmd")
     t.add_argument("--decrypt-cmd", help="commande de déchiffrement lisant stdin, ex. 'age -d -i key.txt'")
-    t.add_argument("--image", default="postgres:17")
+    t.add_argument("--image", help="image Docker (défaut : postgres:17, mysql:8.4, mongo:8 ; "
+                                   "MariaDB : --engine mysql --image mariadb:11)")
     t.set_defaults(func=cmd_restore_test)
 
     args = p.parse_args()
