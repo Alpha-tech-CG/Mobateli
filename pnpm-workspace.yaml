@@ -23,6 +23,8 @@ allowBuilds:
   # fine, so we keep it blocked.
   msgpackr-extract: false
   prisma: true
+  # GCP SDK (gRPC): its postinstall only prints a version notice — not needed.
+  protobufjs: false
   # Next.js image optimizer (native). Standard dependency — allowed.
   sharp: true
 onlyBuiltDependencies:

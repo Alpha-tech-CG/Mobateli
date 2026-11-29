@@ -167,6 +167,7 @@ model Organization {
   attestations        ComplianceAttestation[]
   metricSnapshots     MetricSnapshot[]
   reportSubscriptions ReportSubscription[]
+  cloudConnections    CloudConnection[]
 
   @@map("organizations")
 }
@@ -1508,4 +1509,46 @@ model ReportSubscription {
 
   @@unique([userId])
   @@map("report_subscriptions")
+}
+
+enum CloudProvider {
+  aws
+  azure
+  gcp
+}
+
+/// Direct, read-only cloud connector (extension plateforme §4.5 phase C):
+/// AWS cross-account role + external id, Azure service principal with
+/// Reader, GCP service account with Viewer. Secrets (Azure client secret,
+/// GCP key) are AES-256-GCM encrypted (lib/crypto.ts) and never returned.
+model CloudConnection {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizationId  String        @db.Uuid
+  provider        CloudProvider
+  name            String
+  /// AWS account id, Azure subscription id or GCP project id.
+  accountId       String
+  /// Non-secret settings: role ARN + external id + regions (AWS), tenant + client id (Azure).
+  settings        Json
+  secretEncrypted String?
+  /// Repositories whose Terraform describes this account (IaC drift).
+  repositoryIds   String[]      @default([]) @db.Uuid
+  /// pending | ok | error
+  status          String        @default("pending")
+  lastTestAt      DateTime?
+  lastError       String?
+  lastSyncAt      DateTime?
+  /// Counts, warnings, partial flag of the last sync.
+  lastSync        Json?
+  /// Last normalized inventory (security attributes only), for drift.
+  inventory       Json?
+  createdById     String?       @db.Uuid
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, provider, accountId])
+  @@index([organizationId])
+  @@map("cloud_connections")
 }
