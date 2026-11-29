@@ -1,10 +1,19 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import { Pwa } from "@/components/pwa";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "CodeGate",
   description: "La sécurité de tout votre code, écrit par des développeurs ou généré par IA, avant la production.",
-  icons: { icon: "/logo.webp" },
+  icons: { icon: "/logo.webp", apple: "/icons/apple-touch-icon.png" },
+  appleWebApp: { capable: true, title: "CodeGate", statusBarStyle: "default" },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#0a0c0d" },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -18,7 +27,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           rel="stylesheet"
         />
       </head>
-      <body>{children}</body>
+      <body>
+        {children}
+        <Pwa />
+      </body>
     </html>
   );
 }
