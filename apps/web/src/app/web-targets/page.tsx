@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, getSession } from "@/lib/api";
+import { api, ApiError, getSession, planLimitText } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { useConfirm } from "@/components/confirm";
 import { Card, SeverityBadge, PageHeader, btn, Notice } from "@/components/ui";
@@ -33,7 +33,8 @@ const ERRORS: Record<string, string> = {
   no_site: "Le rapport ZAP ne contient aucun site.",
   origin_mismatch: "Le rapport ZAP porte sur un autre site que cette cible : rien n'a été importé.",
 };
-const errorText = (err: unknown) => (err instanceof ApiError ? (ERRORS[err.code] ?? "Action impossible.") : "Action impossible.");
+const errorText = (err: unknown) =>
+  planLimitText(err) ?? (err instanceof ApiError ? (ERRORS[err.code] ?? "Action impossible.") : "Action impossible.");
 
 const STATUS: Record<WebScanDetail["status"], string> = {
   queued: "en attente",

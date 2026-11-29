@@ -128,6 +128,17 @@ model Organization {
   id               String   @id @default(uuid()) @db.Uuid
   name             String
   plan             String   @default("free")
+  // SaaS billing (cahier §9.5). All null on a self-hosted deployment (no
+  // STRIPE_SECRET_KEY): limits are not enforced there.
+  stripeCustomerId     String?   @unique
+  stripeSubscriptionId String?   @unique
+  // Stripe subscription status (active, trialing, past_due, canceled…).
+  subscriptionStatus   String?
+  currentPeriodEnd     DateTime?
+  cancelAtPeriodEnd    Boolean   @default(false)
+  // `created` of the last subscription event applied: an older event that
+  // Stripe delivers late never overwrites a newer state.
+  billingEventAt       DateTime?
   region           String   @default("eu")
   createdAt        DateTime @default(now())
   // Analysis parameters (engines, ignored paths, thresholds…). Shape and
@@ -167,6 +178,7 @@ model Organization {
   attestations        ComplianceAttestation[]
   metricSnapshots     MetricSnapshot[]
   reportSubscriptions ReportSubscription[]
+  stripeEvents        StripeEvent[]
 
   @@map("organizations")
 }
@@ -1508,4 +1520,18 @@ model ReportSubscription {
 
   @@unique([userId])
   @@map("report_subscriptions")
+}
+
+/// Stripe webhook events already processed (cahier §9.5): Stripe retries and
+/// may deliver an event twice, so the event id is claimed before acting.
+model StripeEvent {
+  id             String   @id
+  type           String
+  organizationId String?  @db.Uuid
+  processedAt    DateTime @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@map("stripe_events")
 }

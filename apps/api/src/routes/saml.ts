@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
 import { prisma } from "@codegate/db";
+import { limitPayload } from "../lib/billing/billing.js";
 import { hashPassword } from "../lib/password.js";
 import { recordAudit } from "../lib/audit.js";
 import { buildSaml } from "../lib/saml.js";
@@ -65,6 +66,9 @@ export async function samlRoutes(app: FastifyInstance, config: AppConfig) {
     // Just-in-time provisioning: link or create the user in this org.
     let user = await prisma.user.findUnique({ where: { email } });
     if (!user) {
+      // JIT provisioning takes a seat like an invitation does.
+      const seat = await app.billing.check(orgId, "members");
+      if (!seat.allowed) return reply.code(402).send(limitPayload(seat));
       user = await prisma.user.create({
         data: {
           organizationId: orgId,

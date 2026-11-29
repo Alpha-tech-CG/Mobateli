@@ -28,6 +28,7 @@ import {
   Siren,
   Gauge,
   UserRound,
+  CreditCard,
   FolderGit2,
   SlidersHorizontal,
   Menu,
@@ -88,6 +89,7 @@ const NAV: { title: string; items: NavItem[] }[] = [
       { href: "/audit", label: "Audit", icon: FileClock },
       { href: "/settings/api-keys", label: "Clés d'API", icon: KeySquare },
       { href: "/settings/sso", label: "SSO (OIDC)", icon: LogIn },
+      { href: "/settings/billing", label: "Facturation", icon: CreditCard },
     ],
   },
 ];

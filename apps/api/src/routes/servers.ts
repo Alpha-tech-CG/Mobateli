@@ -82,6 +82,7 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
     { preHandler: [app.authenticate, app.requireRole(...MANAGE)] },
     async (req, reply) => {
       const body = connectServerSchema.parse(req.body);
+      if (await app.billing.refuseIfOverLimit(reply, req.principal.organizationId, "servers")) return;
       const { token, hash } = newAgentToken();
       const server = await prisma.server.create({
         data: {

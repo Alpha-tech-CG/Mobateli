@@ -143,6 +143,8 @@ export async function oidcRoutes(app: FastifyInstance, config: AppConfig) {
       let user = await prisma.user.findUnique({ where: { email } });
       if (!user) {
         if (!conn.jitProvisioning) throw new OidcError("user_not_provisioned");
+        // JIT provisioning takes a seat like an invitation does.
+        if (!(await app.billing.check(orgId, "members")).allowed) throw new OidcError("plan_limit_reached");
         user = await prisma.user.create({
           data: {
             organizationId: orgId,

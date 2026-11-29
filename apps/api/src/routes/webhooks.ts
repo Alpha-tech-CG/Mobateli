@@ -15,6 +15,7 @@ import { evaluateDeployGate } from "../analysis/deploy-gate.js";
 import { notifySlack } from "../lib/notify.js";
 import { requestApproval } from "../lib/approvals.js";
 import { closePullRequestScope, syncSafely } from "../lib/vuln-hub.js";
+import { repositoryAllowed, type Billing } from "../lib/billing/billing.js";
 
 /** Heuristic: was this PR likely opened by an AI coding agent? (cahier §5.1) */
 export function looksAiGenerated(authorLogin: string, title: string, body: string): boolean {
@@ -85,6 +86,7 @@ async function handlePullRequest(
   payload: any,
   jobs: Jobs,
   devAutoLink: boolean,
+  billing: Billing,
 ): Promise<void> {
   const action: string = payload.action;
   if (action === "closed" && payload.repository?.id && payload.pull_request?.id) {
@@ -115,6 +117,12 @@ async function handlePullRequest(
     return;
   }
 
+  // A repository beyond the plan's limit is not tracked (and not analysed):
+  // the dashboard shows the limit, GitHub just gets its 200.
+  if (!(await repositoryAllowed(billing, organizationId, "github", String(payload.repository?.id)))) {
+    req.log.warn({ organizationId }, "repository over plan limit — PR not analysed");
+    return;
+  }
   const repositoryId = await upsertRepository(organizationId, installationId, payload.repository);
 
   const pr = payload.pull_request;
@@ -161,13 +169,14 @@ async function handlePullRequest(
   });
 }
 
-async function handleInstallationRepositories(payload: any): Promise<void> {
+async function handleInstallationRepositories(payload: any, billing: Billing): Promise<void> {
   const installationId: number | undefined = payload.installation?.id;
   if (!installationId) return;
   const organizationId = await resolveOrg(installationId);
   if (!organizationId) return;
 
   for (const repo of payload.repositories_added ?? []) {
+    if (!(await repositoryAllowed(billing, organizationId, "github", String(repo.id)))) continue;
     await upsertRepository(organizationId, installationId, repo);
   }
   for (const repo of payload.repositories_removed ?? []) {
@@ -184,6 +193,7 @@ async function handleGitlabMergeRequest(
   organizationId: string,
   payload: any,
   jobs: Jobs,
+  billing: Billing,
 ): Promise<void> {
   const attrs = payload.object_attributes ?? {};
   const action: string = attrs.action;
@@ -211,6 +221,7 @@ async function handleGitlabMergeRequest(
   if (owned && owned.organizationId !== organizationId) {
     throw new ForeignProjectError();
   }
+  if (!(await repositoryAllowed(billing, organizationId, "gitlab", String(project.id)))) return;
 
   const repoRow = await prisma.repository.upsert({
     where: { provider_externalId: { provider: "gitlab", externalId: String(project.id) } },
@@ -426,10 +437,10 @@ export async function webhookRoutes(
     try {
       switch (event) {
         case "pull_request":
-          await handlePullRequest(req, payload, jobs, devAutoLink);
+          await handlePullRequest(req, payload, jobs, devAutoLink, app.billing);
           break;
         case "installation_repositories":
-          await handleInstallationRepositories(payload);
+          await handleInstallationRepositories(payload, app.billing);
           break;
         case "installation": {
           const action = (payload as { action?: string }).action;
@@ -491,7 +502,7 @@ export async function webhookRoutes(
 
     try {
       if (payload.object_kind === "merge_request") {
-        await handleGitlabMergeRequest(conn.organizationId, payload, jobs);
+        await handleGitlabMergeRequest(conn.organizationId, payload, jobs, app.billing);
       }
     } catch (err) {
       if (err instanceof ForeignProjectError) {
