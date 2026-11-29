@@ -14,7 +14,7 @@ export const USER_AGENT = "CodeGate-BruteForceShield/1.0 (authorized security te
 const TIMEOUT_MS = 8_000;
 const PACE_MS = 250;
 
-function isPrivateAddress(ip: string): boolean {
+export function isPrivateAddress(ip: string): boolean {
   if (isIP(ip) === 4) {
     const [a, b] = ip.split(".").map(Number) as [number, number];
     return (

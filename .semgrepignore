@@ -5,3 +5,5 @@ dist/
 .next/
 apps/api/bench/golden/
 apps/api/bench/holdout/
+# Deliberately misconfigured IaC that Checkov / KICS / the IaC rules must flag.
+apps/api/src/analysis/fixtures/iac-tools/src/

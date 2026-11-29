@@ -2,6 +2,8 @@ import { loadConfig } from "./config.js";
 import { configureKeyring } from "./lib/crypto.js";
 import { getRedis } from "./lib/redis.js";
 import { createPrAnalysisWorker } from "./workers/pr-analysis.worker.js";
+import { createScannerWorker } from "./workers/scanner.worker.js";
+import { workerCapability } from "./lib/scanner-worker/sandbox.js";
 import { startDbKeepAlive } from "@codegate/db";
 import pino from "pino";
 
@@ -29,9 +31,14 @@ function main() {
 
   log.info("pr-analysis worker started");
 
+  // Third-party scanners only where a Docker daemon is meant to be reachable.
+  const scanner = workerCapability(config).ok ? createScannerWorker(connection, config) : null;
+  scanner?.on("failed", (job, err) => log.error({ runId: job?.data.runId, err: err.message }, "scanner run crashed"));
+  if (scanner) log.info("scanner worker started");
+
   const shutdown = async (signal: string) => {
     log.info({ signal }, "worker shutting down");
-    await worker.close();
+    await Promise.all([worker.close(), scanner?.close()]);
     process.exit(0);
   };
   process.on("SIGINT", () => void shutdown("SIGINT"));

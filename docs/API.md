@@ -377,6 +377,18 @@ AWS : la session assumée est restreinte par une politique de session listant le
 
 **Approbations** : la décision renvoie `executed` pour les types qui agissent (`active_scan_started:<id>`, `fix_pr_opened`, ou le motif d'échec).
 
+## Scanners tiers en worker isolé (ZAP, Prowler, Checkov / KICS)
+
+Exécutés par le processus worker dans un conteneur jetable : image épinglée par digest (`GET …/capabilities`), utilisateur non root, aucune capacité Linux, `no-new-privileges`, système de fichiers en lecture seule (tmpfs `noexec`), quotas CPU / mémoire / processus / durée (conteneur tué au-delà), environnement reconstruit (aucun secret de la plateforme), `--pull never`. Réseau : aucun pour Checkov / KICS ; ZAP sans résolveur DNS, seul le nom de la cible résout vers l'adresse vérifiée publique ; Prowler en sortie seule. Activé par `SCANNER_WORKER=docker` (mode `queue`) ; ailleurs (Vercel, `inline`) chaque demande est enregistrée `skipped` / `no_docker_worker`.
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/scanner-runs/capabilities` | tous | `{ available, reason, iacTool, images }` |
+| POST | `/api/v1/scanner-runs` | owner/admin/security_manager/devops | `{ tool: "zap", scanTargetId, mode: "baseline" | "active" }` (cible vérifiée ; `active` hors staging / development ⇒ demande d'approbation `active_scan`, la décision lance l'exécution) · `{ tool: "checkov" | "kics", repositoryId }` · `{ tool: "prowler", provider: "aws" | "azure" | "gcp" }` (sans connecteur cloud : `skipped` / `no_cloud_connector`). `202 { id, status, reason }` |
+| GET | `/api/v1/scanner-runs` · `/api/v1/scanner-runs/:id` | tous | Statut (`queued`, `running`, `done`, `skipped`, `failed`), motif, image, résumé chiffré — jamais la sortie brute |
+
+Résultats : ZAP → même import que `zap-import` (portée `zap:<cible>`) ; Prowler → même import que le rapport cloud ; Checkov / KICS → constats corroborant une règle IaC CodeGate (même fichier, même règle : pas de doublon, confiance relevée) ou nouveaux constats dans la portée `iac_tool:<dépôt>`. Après une analyse de dépôt contenant de l'IaC, une exécution `SCANNER_IAC_TOOL` est lancée automatiquement quand le worker est disponible.
+
 ## Webhooks
 
 | Méthode | Route | Signature | Description |

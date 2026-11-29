@@ -2882,4 +2882,78 @@ test("idp logs: Okta and Entra connections — secrets encrypted, idempotent pul
   assert.equal(del.statusCode, 200);
   assert.equal(await prisma.idpLogConnection.count({ where: { organizationId: org.organizationId } }), 1);
   assert.equal(await prisma.securityEvent.count({ where: { organizationId: org.organizationId, source: "okta" } }), 12);
+test("scanner worker: skipped without a Docker worker, ZAP active under approval, Prowler skipped without connector, results into the hub", async () => {
+  const { processScannerRun } = await import("../lib/scanner-worker/runner.js");
+  const { writeFile } = await import("node:fs/promises");
+  const org = await newOrg("it-scanner");
+  const caps = (await app.inject({ method: "GET", url: "/api/v1/scanner-runs/capabilities", headers: org.headers })).json();
+  assert.equal(caps.available, false);
+  assert.match(caps.images.zap, /^zaproxy\/zap-stable:[\w.]+@sha256:[0-9a-f]{64}$/);
+
+  const created = await app.inject({ method: "POST", url: "/api/v1/scan-targets", headers: org.headers, payload: { name: "App", origin: "https://app.it-scanner.invalid" } });
+  const targetId = created.json().target.id as string;
+  const zap = (mode: string) => app.inject({ method: "POST", url: "/api/v1/scanner-runs", headers: org.headers, payload: { tool: "zap", scanTargetId: targetId, mode } });
+  assert.equal((await zap("baseline")).json().error, "target_not_verified");
+  await prisma.scanTarget.update({ where: { id: targetId }, data: { verifiedAt: new Date(), verifiedBy: "dns" } });
+
+  // No Docker worker here (SCANNER_WORKER=none, like serverless): recorded as skipped.
+  const baseline = await zap("baseline");
+  assert.equal(baseline.statusCode, 202);
+  assert.deepEqual([baseline.json().status, baseline.json().reason], ["skipped", "no_docker_worker"]);
+
+  // Active on production: a human decides first; the approval queues a ZAP run.
+  const asked = await zap("active");
+  const approvalId = asked.json().approvalId as string;
+  assert.ok(approvalId);
+  assert.equal(await prisma.scannerRun.count({ where: { organizationId: org.organizationId, mode: "active" } }), 0);
+  const decided = await app.inject({ method: "POST", url: `/api/v1/approvals/${approvalId}/decision`, headers: org.headers, payload: { decision: "approve" } });
+  assert.equal(decided.statusCode, 200, decided.body);
+  const activeRun = await prisma.scannerRun.findFirstOrThrow({ where: { organizationId: org.organizationId, mode: "active" } });
+  assert.equal(activeRun.approvalId, approvalId);
+
+  // The worker re-checks the rules at run time (fake Docker: no container runs).
+  const docker = (onRun?: (args: string[]) => Promise<void>) => async (_cmd: string, args: string[]) => {
+    if (args[0] === "run") await onRun?.(args);
+    return { exitCode: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+  };
+  const queued = (data: { tool: string; mode: string; scanTargetId?: string; approvalId?: string }) =>
+    prisma.scannerRun.create({ data: { organizationId: org.organizationId, ...data } });
+  const noApproval = await queued({ tool: "zap", mode: "active", scanTargetId: targetId });
+  await processScannerRun(loadConfig(), noApproval.id, { exec: docker() });
+  assert.deepEqual(await prisma.scannerRun.findUniqueOrThrow({ where: { id: noApproval.id }, select: { status: true, reason: true } }), { status: "failed", reason: "approval_required" });
+  const passive = await queued({ tool: "zap", mode: "baseline", scanTargetId: targetId });
+  await processScannerRun(loadConfig(), passive.id, { exec: docker() });
+  // .invalid never resolves: the address pin refuses it before any container.
+  assert.match((await prisma.scannerRun.findUniqueOrThrow({ where: { id: passive.id } })).reason ?? "", /unresolvable_host/);
+
+  // Prowler: no cloud connector ⇒ skipped with that reason.
+  const prowler = await app.inject({ method: "POST", url: "/api/v1/scanner-runs", headers: org.headers, payload: { tool: "prowler", provider: "aws" } });
+  assert.equal(prowler.json().reason, "no_docker_worker");
+  const noCreds = await queued({ tool: "prowler", mode: "aws" });
+  await processScannerRun(loadConfig(), noCreds.id, { exec: docker() });
+  assert.deepEqual(await prisma.scannerRun.findUniqueOrThrow({ where: { id: noCreds.id }, select: { status: true, reason: true } }), { status: "skipped", reason: "no_cloud_connector" });
+
+  // With credentials: the container's report goes through parseProwler into the hub.
+  const withCreds = await queued({ tool: "prowler", mode: "aws" });
+  let seenArgs: string[] = [];
+  await processScannerRun(loadConfig(), withCreds.id, {
+    cloudCredentials: async () => ({ env: { AWS_ACCESS_KEY_ID: "AKIAIT0000000000TEST", AWS_SECRET_ACCESS_KEY: "it-fake-secret" } }),
+    exec: docker(async (args) => {
+      seenArgs = args;
+      const out = /source=([^,]+),target=\/out/.exec(args.find((a) => a.includes("target=/out"))!)![1]!;
+      const finding = { status_code: "FAIL", severity: "High", metadata: { event_code: "s3_bucket_public_access" }, finding_info: { title: "Bucket public" }, resources: [{ uid: "arn:aws:s3:::it-bucket", type: "AwsS3Bucket", region: "eu-west-3" }], cloud: { provider: "aws", account: { uid: "111122223333" } } };
+      await writeFile(`${out}/report.ocsf.json`, JSON.stringify([finding]));
+    }),
+  });
+  const done = await prisma.scannerRun.findUniqueOrThrow({ where: { id: withCreds.id } });
+  assert.equal(done.status, "done", done.reason ?? "");
+  assert.equal((done.summary as { failed: number }).failed, 1);
+  assert.ok(!seenArgs.join(" ").includes("it-fake-secret"), "credentials never in the docker arguments");
+  const cloud = (await app.inject({ method: "GET", url: "/api/v1/vulnerabilities?source=cloud", headers: org.headers })).json();
+  assert.equal(cloud.total, 1);
+
+  const list = (await app.inject({ method: "GET", url: "/api/v1/scanner-runs", headers: org.headers })).json().runs as { status: string }[];
+  assert.ok(list.length >= 6);
+  const other = await newOrg("it-scanner-other");
+  assert.equal((await app.inject({ method: "GET", url: `/api/v1/scanner-runs/${done.id}`, headers: other.headers })).statusCode, 404);
 });
