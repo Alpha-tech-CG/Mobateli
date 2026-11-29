@@ -1,4 +1,6 @@
 import { rm } from "node:fs/promises";
+import { observeScan } from "../../lib/telemetry/prometheus.js";
+import { withSpan } from "../../lib/telemetry/tracing.js";
 import {
   DEFAULT_ANALYSIS_SETTINGS,
   ENGINE_CATALOG,
@@ -248,6 +250,29 @@ export function runCoreAnalysis(
  * ones switched off in the settings or unavailable without a worker, so a
  * report never looks complete when it is not.
  */
+/**
+ * One engine run as a span and a sample of the scan-duration histogram,
+ * labelled with the status the engine ended with (ok / skipped / failed).
+ * `run` must not throw: the pipeline already turns engine errors into a
+ * "failed" status.
+ */
+async function measured(
+  engine: AnalysisEngine,
+  statusOf: () => EngineReport["status"] | undefined,
+  run: () => Promise<void>,
+): Promise<void> {
+  const started = performance.now();
+  await withSpan(
+    `analysis.engine.${engine.id}`,
+    { "codegate.engine": engine.id, "codegate.engine.phase": engine.phase },
+    async (span) => {
+      await run();
+      span.setAttribute("codegate.engine.status", statusOf() ?? "ok");
+    },
+  );
+  observeScan("pr_engine", engine.id, statusOf() ?? "ok", (performance.now() - started) / 1000);
+}
+
 export async function runAnalysis(
   input: string | ParsedDiff,
   opts: RunAnalysisOptions = {},
@@ -287,13 +312,15 @@ export async function runAnalysis(
     for (const engine of registry.filter((e) => e.phase === "core" && enabled(e))) {
       const set = statusOf(engine.id);
       if (engine.id === "secrets" || engine.id === "sast") astUsed = true;
-      try {
-        const contribution = await engine.run({ ...baseCtx, core: totals }, set);
-        totals = contribution(totals);
-        if (!statuses[engine.id]) set("ok");
-      } catch (err) {
-        set("failed", err instanceof Error ? err.message.slice(0, 80) : "erreur");
-      }
+      await measured(engine, () => statuses[engine.id]?.status, async () => {
+        try {
+          const contribution = await engine.run({ ...baseCtx, core: totals }, set);
+          totals = contribution(totals);
+          if (!statuses[engine.id]) set("ok");
+        } catch (err) {
+          set("failed", err instanceof Error ? err.message.slice(0, 80) : "erreur");
+        }
+      });
     }
   }
 
@@ -317,15 +344,17 @@ export async function runAnalysis(
       const contributions = await Promise.all(
         intel.map(async (engine): Promise<Contribution> => {
           const set = statusOf(engine.id, chained[engine.id]);
-          try {
-            const c = await engine.run(ctx, set);
-            if (!statuses[engine.id]) set("ok");
-            return c;
-          } catch (err) {
-            // An engine bug must not sink the analysis — report it.
-            set("failed", err instanceof Error ? err.message.slice(0, 80) : "erreur");
-            return (t) => t;
-          }
+          let c: Contribution = (t) => t;
+          await measured(engine, () => statuses[engine.id]?.status, async () => {
+            try {
+              c = await engine.run(ctx, set);
+              if (!statuses[engine.id]) set("ok");
+            } catch (err) {
+              // An engine bug must not sink the analysis — report it.
+              set("failed", err instanceof Error ? err.message.slice(0, 80) : "erreur");
+            }
+          });
+          return c;
         }),
       );
       for (const c of contributions) totals = c(totals);

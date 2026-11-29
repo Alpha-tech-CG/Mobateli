@@ -44,9 +44,12 @@ import { executiveRoutes } from "./routes/executive.js";
 import { billingRoutes, stripeWebhookRoutes } from "./routes/billing.js";
 import { Billing, type BillingStripeClient } from "./lib/billing/billing.js";
 import { getRedis } from "./lib/redis.js";
-import { createJobs } from "./lib/jobs.js";
 import { configureKeyring } from "./lib/crypto.js";
 import { keyRotationRoutes } from "./routes/key-rotation.js";
+import { createJobs, inlineAnalysesRunning } from "./lib/jobs.js";
+import telemetryPlugin from "./lib/telemetry/fastify.js";
+import { captureError } from "./lib/telemetry/index.js";
+import { getPrAnalysisQueue } from "./queues/pr-analysis.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -79,6 +82,17 @@ export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Prom
     },
   });
 
+  // Traces and metrics, each only when configured (cahier §13.1). First, so
+  // every later hook and route runs inside the request span.
+  const redis = getRedis(config.REDIS_URL);
+  await app.register(telemetryPlugin, {
+    metricsToken: config.METRICS_TOKEN,
+    queueDepth:
+      config.ANALYSIS_MODE === "queue"
+        ? () => getPrAnalysisQueue(redis).getJobCounts("waiting", "active", "delayed", "failed")
+        : async () => ({ active: inlineAnalysesRunning() }),
+  });
+
   // Security headers: CSP, HSTS, X-Frame-Options… (cahier §13.4).
   await app.register(helmet);
   // In production, lock CORS to the configured web origin. In development,
@@ -103,7 +117,7 @@ export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Prom
   });
 
   // Uniform validation errors — surface which field failed, never the value.
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) {
       return reply.code(400).send({
         error: "validation_error",
@@ -122,6 +136,7 @@ export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Prom
       return reply.code(statusCode).send({ error: "bad_request" });
     }
     reply.log.error(err);
+    captureError(err, { area: "http", tags: { method: req.method, route: req.routeOptions.url } });
     return reply.code(500).send({ error: "internal_error" });
   });
 
@@ -139,7 +154,7 @@ export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Prom
     }),
   );
 
-  const jobs = createJobs(config, getRedis(config.REDIS_URL), app.log);
+  const jobs = createJobs(config, redis, app.log);
 
   await app.register(healthRoutes);
   await app.register(async (instance) => {

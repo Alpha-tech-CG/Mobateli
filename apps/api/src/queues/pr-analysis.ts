@@ -9,6 +9,10 @@ export interface PrAnalysisJob {
   reason: "opened" | "synchronize" | "reopened" | "manual_rescan";
   /** Head commit being analyzed — part of the dedup key. */
   headSha?: string | null;
+  /** Epoch ms the event reached CodeGate: start of the §13.1 latency clock. */
+  receivedAt?: number;
+  /** W3C trace context of the webhook, so the analysis joins its trace. */
+  trace?: Record<string, string>;
 }
 
 let queue: Queue<PrAnalysisJob> | undefined;

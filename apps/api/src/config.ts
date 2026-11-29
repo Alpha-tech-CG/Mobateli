@@ -5,8 +5,10 @@ import { z } from "zod";
  * crash the process — a security product never starts in a half-configured
  * state (cahier §13.4).
  */
+/** An empty variable (`SENTRY_DSN=` in a .env) means "not set", not invalid. */
 const unsetIfEmpty = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (v === "" ? undefined : v), schema.optional());
+const optional = unsetIfEmpty;
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -145,6 +147,23 @@ const envSchema = z.object({
   STRIPE_PRICE_BUSINESS: unsetIfEmpty(z.string().startsWith("price_")),
   // Public base URL of this API — used to build SAML SP entityId/ACS URLs.
   PUBLIC_API_URL: z.url().default("http://localhost:4000"),
+
+  // ─── Observability (cahier §9.5, §13.1) ───────────────
+  // Each piece is off until its variable is set: nothing is loaded, sent or
+  // exposed otherwise.
+  // Error reporting. Events are scrubbed before leaving the process (§10.3).
+  SENTRY_DSN: optional(z.url()),
+  SENTRY_ENVIRONMENT: optional(z.string().min(1)),
+  // OTLP/HTTP base URL of a collector (Tempo, Jaeger, Honeycomb…); traces go
+  // to <endpoint>/v1/traces. Extra headers: OTEL_EXPORTER_OTLP_HEADERS.
+  OTEL_EXPORTER_OTLP_ENDPOINT: optional(z.url()),
+  OTEL_SERVICE_NAME: z.string().min(1).default("codegate-api"),
+  // Bearer token Prometheus must present to scrape /metrics. Long enough that
+  // it cannot be guessed; the route does not exist without it.
+  METRICS_TOKEN: optional(z.string().min(24, "METRICS_TOKEN doit faire au moins 24 caractères")),
+  // The worker process has no HTTP server: set a port to expose its own
+  // /metrics (same token) — analysis latency is measured there in queue mode.
+  WORKER_METRICS_PORT: optional(z.coerce.number().int().positive()),
 });
 
 const guardedEnvSchema = envSchema.refine(
