@@ -322,11 +322,20 @@ export interface BruteForceTarget {
   verifiedAt: string | null;
 }
 
-export type BruteForceResult = "pass" | "warn" | "fail";
+/** "pending" while a background test (OTP expiry) waits. */
+export type BruteForceResult = "pass" | "warn" | "fail" | "pending";
 
 export interface BruteForceTestRow {
   id: string;
-  testType: "login_lockout" | "account_enumeration";
+  testType:
+    | "login_lockout"
+    | "account_enumeration"
+    | "otp"
+    | "reset_password"
+    | "distributed_attack"
+    | "api_abuse"
+    | "otp_expiry";
+  status?: "done" | "running";
   endpoint: string;
   attempts: number;
   blockedAfter: number | null;
@@ -334,10 +343,19 @@ export interface BruteForceTestRow {
   result: BruteForceResult;
   summary: string;
   evidence: {
-    observations?: { attempt: number; status: number; ms: number; blocked: boolean }[];
+    observations?: { attempt: number; status: number; ms: number; blocked: boolean; identity?: number }[];
     existing?: { attempt: number; status: number; ms: number }[];
     missing?: { attempt: number; status: number; ms: number }[];
-    testAccount?: string;
+    testAccount?: string | null;
+    /** Distributed attack: headers that varied between identities. */
+    headersRotated?: string[];
+    /** API abuse: answers per HTTP status, and the second key's answer. */
+    statuses?: Record<string, number>;
+    retryAfter?: string | null;
+    secondKey?: { status: number } | null;
+    /** OTP expiry. */
+    delaySeconds?: number;
+    dueAt?: string;
   };
   createdAt: string;
   target: { name: string; origin: string; environment: string };
