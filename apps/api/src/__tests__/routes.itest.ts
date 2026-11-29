@@ -1902,13 +1902,18 @@ test("remediation PR: planned for a vulnerable npm dependency on GitHub, one app
     });
   const npm = await vuln("it-fixpr-npm", { repositoryId: repo.id, ecosystem: "npm", name: "lodash", version: "4.17.11", fixedVersion: "4.17.21" });
   const pypi = await vuln("it-fixpr-pypi", { repositoryId: repo.id, ecosystem: "pypi", name: "requests", version: "2.0.0", fixedVersion: "2.31.0" });
+  const cargo = await vuln("it-fixpr-cargo", { repositoryId: repo.id, ecosystem: "crates.io", name: "openssl", version: "0.10.0", fixedVersion: "0.10.55" });
 
   const plan = (await app.inject({ method: "GET", url: `/api/v1/vulnerabilities/${npm.id}/fix-pr`, headers: org.headers })).json();
   assert.equal(plan.available, true);
   assert.deepEqual([plan.plan.package, plan.plan.from, plan.plan.to, plan.plan.branch], ["lodash", "4.17.11", "4.17.21", "codegate/fix-lodash-4.17.21"]);
-  const refused = (await app.inject({ method: "GET", url: `/api/v1/vulnerabilities/${pypi.id}/fix-pr`, headers: org.headers })).json();
+  // PyPI (any case) is planned too; the manifest is found when the PR is opened.
+  const pypiPlan = (await app.inject({ method: "GET", url: `/api/v1/vulnerabilities/${pypi.id}/fix-pr`, headers: org.headers })).json();
+  assert.equal(pypiPlan.available, true);
+  assert.equal(pypiPlan.plan.to, "2.31.0");
+  const refused = (await app.inject({ method: "GET", url: `/api/v1/vulnerabilities/${cargo.id}/fix-pr`, headers: org.headers })).json();
   assert.deepEqual(refused, { available: false, reason: "ecosystem_not_supported" });
-  assert.equal((await app.inject({ method: "POST", url: `/api/v1/vulnerabilities/${pypi.id}/fix-pr`, headers: org.headers })).statusCode, 409);
+  assert.equal((await app.inject({ method: "POST", url: `/api/v1/vulnerabilities/${cargo.id}/fix-pr`, headers: org.headers })).statusCode, 409);
 
   const ask = () => app.inject({ method: "POST", url: `/api/v1/vulnerabilities/${npm.id}/fix-pr`, headers: org.headers });
   const first = await ask();
