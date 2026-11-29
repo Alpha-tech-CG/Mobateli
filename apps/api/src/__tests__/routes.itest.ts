@@ -2033,3 +2033,90 @@ test("backup restore test: command per engine for PostgreSQL, MySQL and MongoDB;
   assert.equal(files.statusCode, 422);
   assert.equal(files.json().error, "restore_engine_unsupported");
 });
+
+test("idp logs: Okta and Entra connections — secrets encrypted, idempotent pull raises AUTH-001 and PRIV-001", async () => {
+  const org = await newOrg("it-idp");
+  const { pullConnection } = await import("../lib/idp-logs.js");
+
+  const bad = await app.inject({ method: "PUT", url: "/api/v1/integrations/idp-logs/okta", headers: org.headers, payload: { authMode: "api_token", domain: "169.254.169.254", apiToken: "x".repeat(30) } });
+  assert.equal(bad.statusCode, 400, "only Okta-hosted domains");
+  const token = "00okta-it-token-0123456789abcdef";
+  const put = await app.inject({ method: "PUT", url: "/api/v1/integrations/idp-logs/okta", headers: org.headers, payload: { authMode: "api_token", domain: "acme-it.okta.com", apiToken: token } });
+  assert.equal(put.statusCode, 201, put.body);
+  const listed = await app.inject({ method: "GET", url: "/api/v1/integrations/idp-logs", headers: org.headers });
+  assert.equal(listed.body.includes(token), false, "the token is never returned");
+  const row = await prisma.idpLogConnection.findFirstOrThrow({ where: { organizationId: org.organizationId, provider: "okta" } });
+  assert.equal(row.secretEncrypted.includes(token), false, "encrypted at rest");
+
+  // Recorded-shape System Log page: 10 failures then a success, then an admin grant.
+  const now = Date.now();
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const page = [
+    ...Array.from({ length: 10 }, (_, i) => ({ uuid: `it-fail-${i}`, eventType: "user.session.start", published: at(20 - i * 0.5), severity: "WARN", outcome: { result: "FAILURE", reason: "INVALID_CREDENTIALS" }, actor: { type: "User", alternateId: "Victim@acme.test" }, client: { ipAddress: "203.0.113.66", geographicalContext: { city: "Lagos", country: "Nigeria" } } })),
+    { uuid: "it-ok", eventType: "user.session.start", published: at(12), severity: "INFO", outcome: { result: "SUCCESS" }, actor: { type: "User", alternateId: "victim@acme.test" }, client: { ipAddress: "203.0.113.66" } },
+    { uuid: "it-grant", eventType: "user.account.privilege.grant", published: at(10), severity: "INFO", outcome: { result: "SUCCESS" }, actor: { type: "User", alternateId: "victim@acme.test" }, client: { ipAddress: "203.0.113.66" }, target: [{ type: "User", alternateId: "victim@acme.test" }] },
+  ];
+  const calls: string[] = [];
+  const fetch = async (url: string, init?: RequestInit) => {
+    calls.push(url);
+    assert.equal((init?.headers as Record<string, string>).authorization, `SSWS ${token}`);
+    return new Response(JSON.stringify(page), { headers: { "content-type": "application/json", link: `<https://acme-it.okta.com/api/v1/logs?limit=1000&after=it-cursor>; rel="next"`, "x-rate-limit-remaining": "500" } });
+  };
+  const first = await pullConnection(row.id, process.env.ENCRYPTION_KEY!, { fetch });
+  assert.equal(first.status, "ok", JSON.stringify(first));
+  assert.equal(first.stored, 12);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!, /^https:\/\/acme-it\.okta\.com\/api\/v1\/logs\?since=/);
+
+  const incidents = async () => (await app.inject({ method: "GET", url: "/api/v1/incidents", headers: org.headers })).json().incidents as { ruleCode: string }[];
+  let open = await incidents();
+  assert.equal(open.filter((i) => i.ruleCode === "AUTH-001").length, 1, JSON.stringify(open));
+  assert.equal(open.filter((i) => i.ruleCode === "PRIV-001").length, 1);
+
+  // Same page again (from the stored polling link): nothing stored twice, no duplicate incident.
+  const again = await pullConnection(row.id, process.env.ENCRYPTION_KEY!, { fetch });
+  assert.equal(again.stored, 0);
+  assert.equal(calls[1], "https://acme-it.okta.com/api/v1/logs?limit=1000&after=it-cursor", "resumes from the cursor");
+  assert.equal(await prisma.securityEvent.count({ where: { organizationId: org.organizationId, source: "okta" } }), 12);
+  open = await incidents();
+  assert.equal(open.filter((i) => i.ruleCode === "AUTH-001").length, 1);
+  const status = (await app.inject({ method: "GET", url: "/api/v1/integrations/idp-logs", headers: org.headers })).json().connections[0];
+  assert.equal(status.lastStatus, "ok");
+  assert.equal(status.hasCursor, true);
+
+  // A provider error is recorded on the connection, the cursor is untouched.
+  const before = (await prisma.idpLogConnection.findUniqueOrThrow({ where: { id: row.id } })).cursor;
+  const failed = await pullConnection(row.id, process.env.ENCRYPTION_KEY!, { fetch: async () => new Response(JSON.stringify({ errorCode: "E0000011" }), { status: 401 }) });
+  assert.equal(failed.status, "error");
+  const after = await prisma.idpLogConnection.findUniqueOrThrow({ where: { id: row.id } });
+  assert.deepEqual(after.cursor, before);
+  assert.match(after.lastError ?? "", /auth_failed/);
+
+  // Entra: client credentials app, sign-ins stored with their Graph ids.
+  const entra = await app.inject({
+    method: "PUT",
+    url: "/api/v1/integrations/idp-logs/entra",
+    headers: org.headers,
+    payload: { tenantId: "11111111-2222-3333-4444-555555555555", clientId: "66666666-7777-8888-9999-000000000000", clientSecret: "entra-it-secret-value" },
+  });
+  assert.equal(entra.statusCode, 201, entra.body);
+  const entraRow = await prisma.idpLogConnection.findFirstOrThrow({ where: { organizationId: org.organizationId, provider: "entra" } });
+  const graphToken = `h.${Buffer.from(JSON.stringify({ roles: ["AuditLog.Read.All", "Directory.Read.All"] })).toString("base64url")}.s`;
+  const entraFetch = async (url: string) => {
+    if (url.startsWith("https://login.microsoftonline.com/")) return new Response(JSON.stringify({ access_token: graphToken }));
+    if (url.includes("/signIns")) return new Response(JSON.stringify({ value: [{ id: "it-signin-1", createdDateTime: at(5), userPrincipalName: "victim@acme.test", ipAddress: "203.0.113.66", appDisplayName: "Portal", status: { errorCode: 0 } }] }));
+    return new Response(JSON.stringify({ value: [] }));
+  };
+  const e1 = await pullConnection(entraRow.id, process.env.ENCRYPTION_KEY!, { fetch: entraFetch });
+  assert.equal(e1.status, "ok", JSON.stringify(e1));
+  assert.equal(e1.stored, 1);
+  assert.equal((await pullConnection(entraRow.id, process.env.ENCRYPTION_KEY!, { fetch: entraFetch })).stored, 0, "overlap re-read, dropped by id");
+
+  // Manual sync is throttled; disconnecting removes the connection, not the events.
+  const tooSoon = await app.inject({ method: "POST", url: "/api/v1/integrations/idp-logs/okta/pull", headers: org.headers });
+  assert.equal(tooSoon.statusCode, 429);
+  const del = await app.inject({ method: "DELETE", url: "/api/v1/integrations/idp-logs/okta", headers: org.headers });
+  assert.equal(del.statusCode, 200);
+  assert.equal(await prisma.idpLogConnection.count({ where: { organizationId: org.organizationId } }), 1);
+  assert.equal(await prisma.securityEvent.count({ where: { organizationId: org.organizationId, source: "okta" } }), 12);
+});
