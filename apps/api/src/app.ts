@@ -39,8 +39,12 @@ import { complianceRoutes } from "./routes/compliance.js";
 import { executiveRoutes } from "./routes/executive.js";
 import { getRedis } from "./lib/redis.js";
 import { createJobs } from "./lib/jobs.js";
+import { configureKeyring } from "./lib/crypto.js";
+import { keyRotationRoutes } from "./routes/key-rotation.js";
 
 export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
+  // Fails the boot when KMS is configured but its SDK/client cannot be set up.
+  await configureKeyring(config);
   const app = Fastify({
     // On Vercel the client IP comes from x-forwarded-for, set by Vercel's
     // edge; without this every request would share the proxy's IP and the
@@ -143,6 +147,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   });
   await app.register(async (instance) => {
     await platformRoutes(instance, config);
+    await keyRotationRoutes(instance, config);
   });
   await app.register(async (instance) => {
     await cronRoutes(instance, config);

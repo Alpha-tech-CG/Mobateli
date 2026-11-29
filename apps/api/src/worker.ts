@@ -1,4 +1,5 @@
 import { loadConfig } from "./config.js";
+import { configureKeyring } from "./lib/crypto.js";
 import { getRedis } from "./lib/redis.js";
 import { createPrAnalysisWorker } from "./workers/pr-analysis.worker.js";
 import { startDbKeepAlive } from "@codegate/db";
@@ -10,6 +11,11 @@ import pino from "pino";
  */
 function main() {
   const config = loadConfig();
+  // Same keyring as the API (local keys or KMS); a broken KMS setup stops the worker.
+  configureKeyring(config).catch((err: Error) => {
+    console.error(`keyring setup failed: ${err.message}`);
+    process.exit(1);
+  });
   const log = pino({ level: config.NODE_ENV === "production" ? "info" : "debug" });
   const connection = getRedis(config.REDIS_URL);
   startDbKeepAlive();

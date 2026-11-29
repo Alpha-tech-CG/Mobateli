@@ -3,7 +3,7 @@ import type { AppConfig } from "../config.js";
 import { recordAudit } from "./audit.js";
 import { notifySlack } from "./notify.js";
 import { requestApproval } from "./approvals.js";
-import { decrypt } from "./crypto.js";
+import { openSecret } from "./crypto.js";
 import { createLinearIssue } from "./linear.js";
 import { createJiraIssue } from "./jira.js";
 import type { TimelineEntry } from "./detection-runner.js";
@@ -94,13 +94,13 @@ export async function runIncidentAction(
     const linear = await prisma.linearConnection.findUnique({ where: { organizationId: actor.organizationId } });
     let url: string;
     if (linear) {
-      url = (await createLinearIssue(decrypt(linear.apiKeyEncrypted, config.ENCRYPTION_KEY), linear.teamId, { title: `[Incident] ${incident.title}`.slice(0, 250), description: text })).url;
+      url = (await createLinearIssue(await openSecret(linear.apiKeyEncrypted, config.ENCRYPTION_KEY), linear.teamId, { title: `[Incident] ${incident.title}`.slice(0, 250), description: text })).url;
     } else {
       const jira = await prisma.jiraConnection.findUnique({ where: { organizationId: actor.organizationId } });
       if (!jira) throw new ActionError("no_tracker_connected");
       url = (
         await createJiraIssue(
-          { baseUrl: jira.baseUrl, email: jira.email, apiToken: decrypt(jira.apiTokenEncrypted, config.ENCRYPTION_KEY), projectKey: jira.projectKey },
+          { baseUrl: jira.baseUrl, email: jira.email, apiToken: await openSecret(jira.apiTokenEncrypted, config.ENCRYPTION_KEY), projectKey: jira.projectKey },
           { summary: `[Incident] ${incident.title}`.slice(0, 250), description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text }] }] } },
         )
       ).url;

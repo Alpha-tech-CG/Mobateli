@@ -1,6 +1,6 @@
 import { prisma } from "@codegate/db";
 import type { AppConfig } from "../config.js";
-import { decrypt } from "./crypto.js";
+import { openSecret } from "./crypto.js";
 import { createLinearIssue } from "./linear.js";
 import { createJiraIssue } from "./jira.js";
 import { getInstallationOctokit } from "./github.js";
@@ -72,7 +72,7 @@ export async function createVulnerabilityTicket(
   if (provider === "linear") {
     const conn = await prisma.linearConnection.findUnique({ where: { organizationId } });
     if (!conn) throw new TicketError("linear_not_connected");
-    const issue = await createLinearIssue(decrypt(conn.apiKeyEncrypted, config.ENCRYPTION_KEY), conn.teamId, {
+    const issue = await createLinearIssue(await openSecret(conn.apiKeyEncrypted, config.ENCRYPTION_KEY), conn.teamId, {
       title,
       description: lines.map((l) => `- ${l}`).join("\n"),
     });
@@ -84,7 +84,7 @@ export async function createVulnerabilityTicket(
       {
         baseUrl: conn.baseUrl,
         email: conn.email,
-        apiToken: decrypt(conn.apiTokenEncrypted, config.ENCRYPTION_KEY),
+        apiToken: await openSecret(conn.apiTokenEncrypted, config.ENCRYPTION_KEY),
         projectKey: conn.projectKey,
       },
       {

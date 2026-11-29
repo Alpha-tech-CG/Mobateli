@@ -7,6 +7,7 @@ import { purgeOrphanPullRequestScopes, refreshThreatIntel } from "./vuln-hub.js"
 import { sendDueSummaries, takeSnapshot } from "./metrics.js";
 import { runDetection } from "./detection-runner.js";
 import { remindExpiringExceptions } from "./exceptions.js";
+import { auditRotation, platformOrganizationId, rotateEncryptedColumns } from "./key-rotation.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -25,6 +26,7 @@ export interface MaintenanceSummary {
   alerts: { missingBackups: number; silentAgents: number; expiringExceptions: number; overdueVulnerabilities: number };
   hub: { newAssets: number; backupsRechecked: number; cves: number; rescored: number };
   executive: { snapshots: number; summariesSent: number; eventsPurged: number };
+  keys: { rotated: number; failed: number; done: boolean };
 }
 
 /**
@@ -166,7 +168,21 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
   // Exceptions about to lapse: their owners renew them or let the alerts back.
   const expiring = await remindExpiringExceptions(config.ENCRYPTION_KEY, now);
 
+  // Key rotation (cahier §10.3): after a key change, secrets still under an
+  // older key are re-encrypted a little every day until none is left. A no-op
+  // (nothing audited) once everything is under the current key.
+  const keys = await rotateEncryptedColumns(config.ENCRYPTION_KEY, { timeBudgetMs: 15_000 })
+    .then(async (report) => {
+      if (report.totals.rotated > 0 || report.totals.failed > 0) {
+        const orgId = await platformOrganizationId(config);
+        if (orgId) await auditRotation(report, orgId, { type: "system" });
+      }
+      return { rotated: report.totals.rotated, failed: report.totals.failed, done: report.done };
+    })
+    .catch(() => ({ rotated: 0, failed: 0, done: false }));
+
   return {
+    keys,
     executive: { snapshots, summariesSent, eventsPurged },
     hub: { newAssets, backupsRechecked: allJobs.length, cves: intel.cves, rescored: intel.rescored },
     purged: {

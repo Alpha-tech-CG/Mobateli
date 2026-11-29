@@ -47,6 +47,26 @@ const envSchema = z.object({
       (v) => Buffer.from(v, "base64").length === 32,
       "ENCRYPTION_KEY doit être 32 octets encodés en base64",
     ),
+  // Key management (cahier §10.3, see docs/DEVELOPMENT.md « Clés de chiffrement »).
+  // ENCRYPTION_KEY is the current local key-encryption key; its id is stamped
+  // on every new ciphertext so a later rotation knows what to re-encrypt.
+  ENCRYPTION_KEY_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9_]{1,32}$/, "ENCRYPTION_KEY_ID : lettres, chiffres et _ (32 max)")
+    .default("k1"),
+  // Retired keys still needed to read older ciphertexts until the rotation job
+  // has re-encrypted them: "id:base64,id:base64".
+  ENCRYPTION_KEYS_PREVIOUS: z
+    .string()
+    .optional()
+    .refine(
+      (v) => !v || v.split(",").every((p) => /^[A-Za-z0-9_]{1,32}:[A-Za-z0-9+/=]+$/.test(p.trim()) && Buffer.from(p.trim().split(":")[1]!, "base64").length === 32),
+      "ENCRYPTION_KEYS_PREVIOUS doit être « id:clé-base64-32-octets » séparés par des virgules",
+    ),
+  // AWS KMS key (id, ARN or alias). When set, new data keys come from KMS
+  // (GenerateDataKey) and the local keys only read older ciphertexts.
+  KMS_KEY_ID: z.string().min(1).optional(),
+  KMS_REGION: z.string().min(1).optional(),
 
   // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>` to /api/v1/cron/*.
   CRON_SECRET: z.string().min(16).optional(),

@@ -1,6 +1,6 @@
 import { prisma } from "@codegate/db";
 import { CODEGATE_COMMENT_MARKER } from "../analysis/explainer.js";
-import { decrypt } from "./crypto.js";
+import { openSecret } from "./crypto.js";
 
 /**
  * GitLab REST v4 client for merge request analysis (cahier §12.2 P3): read the
@@ -49,7 +49,7 @@ export async function gitlabForOrg(organizationId: string, encryptionKey: string
     select: { baseUrl: true, apiTokenEncrypted: true },
   });
   if (!conn?.apiTokenEncrypted) return null;
-  return gitlabApi(conn.baseUrl, decrypt(conn.apiTokenEncrypted, encryptionKey));
+  return gitlabApi(conn.baseUrl, await openSecret(conn.apiTokenEncrypted, encryptionKey));
 }
 
 interface MrDiff {

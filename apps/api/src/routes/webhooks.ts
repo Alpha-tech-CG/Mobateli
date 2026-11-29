@@ -7,7 +7,7 @@ import {
   verifyLinearSignature,
   verifyVercelSignature,
 } from "../lib/webhook-verify.js";
-import { decrypt } from "../lib/crypto.js";
+import { openSecret } from "../lib/crypto.js";
 import { getGithubSettings } from "../lib/github.js";
 import type { Jobs } from "../lib/jobs.js";
 import { recordAudit } from "../lib/audit.js";
@@ -519,7 +519,7 @@ export async function webhookRoutes(
     if (!conn?.webhookSecretEncrypted) return reply.code(404).send({ error: "not_configured" });
 
     const raw = req.body as Buffer;
-    const secret = decrypt(conn.webhookSecretEncrypted, config.ENCRYPTION_KEY);
+    const secret = await openSecret(conn.webhookSecretEncrypted, config.ENCRYPTION_KEY);
     if (!verifyLinearSignature(raw, req.headers["linear-signature"] as string | undefined, secret)) {
       return reply.code(401).send({ error: "invalid_signature" });
     }

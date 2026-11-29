@@ -1,7 +1,7 @@
 import { prisma } from "@codegate/db";
 import type { AppConfig } from "../config.js";
 import type { AuthPrincipal } from "../plugins/auth.js";
-import { decrypt, encrypt } from "./crypto.js";
+import { openSecret, sealSecret } from "./crypto.js";
 
 /**
  * Platform-level configuration of this CodeGate deployment. The operator is
@@ -18,7 +18,7 @@ export async function isPlatformOperator(principal: AuthPrincipal, config: AppCo
 export async function readPlatformSetting<T>(key: string, encryptionKey: string): Promise<T | null> {
   const row = await prisma.platformSetting.findUnique({ where: { key } });
   if (!row) return null;
-  return JSON.parse(decrypt(row.valueEncrypted, encryptionKey)) as T;
+  return JSON.parse(await openSecret(row.valueEncrypted, encryptionKey)) as T;
 }
 
 export async function writePlatformSetting(
@@ -27,7 +27,7 @@ export async function writePlatformSetting(
   encryptionKey: string,
   updatedById: string,
 ): Promise<void> {
-  const valueEncrypted = encrypt(JSON.stringify(value), encryptionKey);
+  const valueEncrypted = await sealSecret(JSON.stringify(value), encryptionKey);
   await prisma.platformSetting.upsert({
     where: { key },
     create: { key, valueEncrypted, updatedById },
