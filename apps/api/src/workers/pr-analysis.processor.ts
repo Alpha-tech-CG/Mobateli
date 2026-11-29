@@ -24,6 +24,10 @@ import type { AppConfig } from "../config.js";
 import { repositoryAsset } from "../lib/assets.js";
 import { syncSafely, syncVulnerabilities } from "../lib/vuln-hub.js";
 import { fromCodeAnalysis } from "../analysis/vuln-sources.js";
+import pino from "pino";
+import { enrichFindings } from "../lib/ai-explainer.js";
+
+const aiLog = pino({ name: "ai-explainer", level: process.env.NODE_ENV === "test" ? "silent" : "info" });
 
 /**
  * Analyse one pull request: fetch the PR diff, run the deterministic analysis
@@ -149,6 +153,10 @@ export async function processPrAnalysis(
     ...(ignoreFile ? { isIgnored: parseIgnoreFile(ignoreFile) } : {}),
     runtime: { worker: config.ANALYSIS_MODE === "queue" },
   });
+  // Plain-language explanation of the main alerts (cahier §5.6, §9.4). After
+  // the verdict, which it cannot change: it only fills details.ai. No key or
+  // any failure: the deterministic explanation stands alone.
+  result.findings = await enrichFindings(config, result.findings, { log: aiLog });
 
   // Replace previous findings for this PR (idempotent re-analysis), then
   // persist the new set and the decision — atomically, with retry on a

@@ -117,7 +117,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(async (instance) => {
     await integrationRoutes(instance, config);
   });
-  await app.register(findingRoutes);
+  await app.register(findingRoutes, { config });
   await app.register(assetRoutes);
   await app.register(apiKeyRoutes);
   await app.register(async (instance) => scanTargetRoutes(instance, config));

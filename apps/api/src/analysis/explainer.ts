@@ -15,9 +15,21 @@ export const CODEGATE_COMMENT_MARKER = "<!-- codegate:report -->";
 
 /**
  * Risk Explainer (cahier §5.6). Turns technical findings into plain-language
- * guidance. Deterministic and offline — the Python AI engine can enrich these
- * later, but the product never depends on an LLM to explain a risk.
+ * guidance. Deterministic and offline: the product never depends on an LLM
+ * to explain a risk. When lib/ai-explainer.ts could add a model-written
+ * explanation (details.ai) it is shown under the deterministic one, labelled
+ * as AI — it never changes the score or the decision written here.
  */
+
+/** The AI explanation lines of an alert, if any (text already cleaned to plain text). */
+export function aiLines(f: FindingResult): string {
+  const ai = f.details?.ai;
+  if (!ai) return "";
+  const label = ai.provider === "claude" ? "Claude" : "Gemini";
+  return `
+  > 💡 **En clair** _(IA · ${label})_ : ${ai.explanation}
+  > 🛠️ **Correctif suggéré** : ${ai.fix}`;
+}
 
 export function explainSecret(s: SecretResult): string {
   const guide = revocationGuide(s.secretType);
@@ -118,7 +130,7 @@ export function buildPrComment(
     const tag = level(f) === "verified" ? "prouvée" : needsHumanReview(f) ? "probable — validation humaine requise" : "probable";
     const evidence = f.details?.evidence ? `\n  \`${f.details.evidence.replace(/`/g, "'")}\`` : "";
     const scenario = f.details?.scenario ? `\n  <sub>Scénario : ${f.details.scenario}</sub>` : "";
-    return `- **[${f.severity} · ${tag}]** ${explainFinding(f)}${evidence}${scenario}`;
+    return `- **[${f.severity} · ${tag}]** ${explainFinding(f)}${evidence}${scenario}${aiLines(f)}`;
   };
   if (firm.length) {
     lines.push(`### 🔎 Problèmes de code (${firm.length})`);
@@ -131,7 +143,7 @@ export function buildPrComment(
     lines.push(`### 🔍 En observation — preuve insuffisante, sans effet sur la décision (${toReview.length})`);
     for (const f of toReview) {
       const why = f.details?.observationReason ? ` _(${f.details.observationReason})_` : "";
-      lines.push(`- **[${f.severity}]** ${explainFinding(f)}${why}`);
+      lines.push(`- **[${f.severity}]** ${explainFinding(f)}${why}${aiLines(f)}`);
     }
     lines.push("");
   }
@@ -169,6 +181,12 @@ export function buildPrComment(
   }
 
   lines.push("");
+  if (result.findings.some((f) => f.details?.ai)) {
+    lines.push(
+      "<sub>💡 Les explications « En clair » sont rédigées par une IA à partir de l'alerte seule (secrets masqués). Elles n'influencent ni le score ni la décision, établis par l'analyse déterministe.</sub>",
+    );
+    lines.push("");
+  }
   lines.push(
     "<sub>CodeGate vérifie chaque PR générée par IA avant la production. Une alerte vous semble fausse ? Signalez-la depuis la page de la PR dans le tableau de bord CodeGate : elle ne comptera plus dans le verdict de ce dépôt.</sub>",
   );

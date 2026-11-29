@@ -66,6 +66,16 @@ const envSchema = z.object({
   GEMINI_MODEL: z.string().default("gemini-3.5-flash"),
   AI_NARRATIVE: z.enum(["on", "off"]).default("on"),
 
+  // Plain-language explanation of each alert (cahier §5.6, §9.4), written by
+  // Claude, or Gemini as the alternative. Display only: the verdict is always
+  // the deterministic pipeline's. Without a key (or on any error/timeout) the
+  // deterministic explanation stands alone.
+  ANTHROPIC_API_KEY: z.string().optional(),
+  ANTHROPIC_MODEL: z.string().default("claude-opus-5-5"),
+  AI_EXPLAIN_PROVIDER: z.enum(["auto", "claude", "gemini", "off"]).default("auto"),
+  AI_EXPLAIN_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(20_000),
+  AI_EXPLAIN_MAX_PER_PR: z.coerce.number().int().min(0).max(50).default(5),
+
   // Optional trusted certificate (PKCS#12) for signing audit reports; without
   // it CodeGate generates and keeps its own signing identity.
   REPORT_SIGNING_P12_BASE64: z.string().optional(),
