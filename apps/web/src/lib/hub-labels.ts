@@ -46,6 +46,8 @@ export const CONFIDENCE_FACTOR_LABEL: Record<ConfidenceFactor["factor"], string>
   corroborated: "Confirmée par un second moteur",
   version_only: "Repose seulement sur une version annoncée",
   human: "Validée par une personne",
+  replayed: "Rejouée : toujours présente",
+  replay_failed: "Rejouée : n'apparaît plus",
 };
 
 export const VULN_SOURCE_LABEL: Record<VulnSource, string> = {

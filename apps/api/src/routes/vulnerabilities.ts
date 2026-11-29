@@ -23,6 +23,7 @@ import { organizationScore } from "../analysis/priority.js";
 import { applyRepositoryVerdict } from "../lib/verdicts.js";
 import { assetScopeWhere, teamScope, vulnScopeWhere } from "../lib/scope.js";
 import { humanConfirmed, needsReview, vulnConfidence } from "../analysis/vuln-assurance.js";
+import { replayVulnerability, ReplayError } from "../lib/replay.js";
 
 /** Vulnerability Hub (extension plateforme §4.6). */
 
@@ -285,6 +286,46 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
         metadata: { title: v.title, from: v.assurance, to: proof.assurance, note: body.note },
       });
       return { vulnerability: updated };
+    },
+  );
+
+  // Controlled replay of a web entry: the same requests, on the verified target.
+  app.post(
+    "/api/v1/vulnerabilities/:id/replay",
+    { preHandler: [app.authenticate, app.requireRole("owner", "admin", "security_manager", "devops")] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const orgId = req.principal.organizationId;
+      const visible = await prisma.vulnerability.count({ where: { id, organizationId: orgId, AND: [vulnScopeWhere(await teamScope(req.principal))] } });
+      if (!visible) return reply.code(404).send({ error: "not_found" });
+      try {
+        const r = await replayVulnerability(orgId, id, req.principal.userId);
+        await recordAudit({
+          organizationId: orgId,
+          actorType: "user",
+          actorId: req.principal.userId,
+          action: "vulnerability.replayed",
+          resourceType: "vulnerability",
+          resourceId: id,
+          metadata: {
+            title: r.vulnerability.title,
+            outcome: r.record.outcome,
+            request: r.record.request,
+            requests: r.record.requests,
+            from: r.before,
+            to: { assurance: r.vulnerability.assurance, confidence: r.vulnerability.confidence },
+          },
+        });
+        const vulnerability = await prisma.vulnerability.findUniqueOrThrow({ where: { id }, include });
+        return { replay: r.record, vulnerability };
+      } catch (err) {
+        if (err instanceof ReplayError) {
+          const code = err.message;
+          const status = code === "not_found" || code === "target_gone" ? 404 : code === "replay_cooldown" ? 429 : code === "replay_error" ? 502 : 409;
+          return reply.code(status).send({ error: code });
+        }
+        throw err;
+      }
     },
   );
 

@@ -21,6 +21,16 @@ const ERRORS: Record<string, string> = {
   ticket_exists: "Un ticket existe déjà pour cette vulnérabilité.",
   tracker_unavailable: "L'outil de tickets n'a pas répondu (vérifiez la connexion et, pour GitHub, la permission « Issues »).",
   mfa_enrollment_required: "Activez d'abord la MFA (Sécurité du compte).",
+  not_replayable: "Seules les vulnérabilités d'applications web peuvent être rejouées ici ; les autres sont revérifiées par leur prochaine analyse.",
+  zap_not_replayable: "Une alerte ZAP se revérifie en important un nouveau rapport ZAP.",
+  replay_cooldown: "Cette vulnérabilité vient d'être rejouée : réessayez dans quelques minutes.",
+  target_gone: "La cible web de cette vulnérabilité n'existe plus.",
+  target_not_verified: "La cible web n'est plus vérifiée : revalidez sa propriété avant de la rejouer.",
+  outside_scan_window: "Hors de la plage horaire autorisée pour cette cible.",
+  approval_required: "Une sonde active sur une cible de production passe par l'approbation d'un scan actif.",
+  openapi_missing: "La cible n'a plus de document OpenAPI configuré.",
+  request_budget_reached: "Le budget de requêtes du rejeu est épuisé.",
+  replay_error: "La cible n'a pas répondu au rejeu.",
 };
 const errorText = (err: unknown) =>
   err instanceof ApiError ? (ERRORS[err.code] ?? "Action impossible.") : "Action impossible.";
@@ -546,6 +556,20 @@ function Detail({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [proofNote, setProofNote] = useState("");
+  const canReplay = canTriage || getSession()?.role === "devops";
+
+  async function replay() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ vulnerability: Vulnerability }>(`/api/v1/vulnerabilities/${v.id}/replay`, { method: "POST" });
+      onChanged(r.vulnerability);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function validate(decision: "confirmed" | "needs_review") {
     setBusy(true);
@@ -684,6 +708,24 @@ function Detail({
               </li>
             ))}
           </ul>
+        ) : null}
+        {v.replay ? (
+          <div className={`rounded-md border p-2.5 text-xs ${v.replay.outcome === "reproduced" ? "border-success/40" : "border-warning/40"}`}>
+            <p className="font-medium">
+              Rejouée le {formatDate(v.replay.at)} : {v.replay.outcome === "reproduced" ? "toujours présente" : "n'apparaît plus"}
+              <span className="font-normal text-muted-foreground"> · {v.replay.requests} requête{v.replay.requests > 1 ? "s" : ""}</span>
+            </p>
+            <p className="mt-1 break-words font-mono text-[11px] text-muted-foreground">{v.replay.request}</p>
+            <p className="mt-1 break-words font-mono text-[11px]">{v.replay.evidence}</p>
+            {v.replay.outcome === "not_reproduced" ? (
+              <p className="mt-1 text-muted-foreground">Elle sera fermée par le prochain scan complet si elle reste absente.</p>
+            ) : null}
+          </div>
+        ) : null}
+        {canReplay && active && v.source === "web" && !v.ruleId.startsWith("ZAP_") ? (
+          <Action disabled={busy} onClick={() => void replay()}>
+            Rejouer la requête
+          </Action>
         ) : null}
         {v.validatedAt ? (
           <p className="text-xs text-muted-foreground">

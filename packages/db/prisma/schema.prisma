@@ -1218,6 +1218,8 @@ model Vulnerability {
   validatedAt      DateTime?
   validatedById    String?    @db.Uuid
   validationNote   String?
+  /// Last controlled replay of the request that raised it (Web Shield).
+  replay           Json?
   assigneeId       String?    @db.Uuid
   team             String?
   dueAt            DateTime?

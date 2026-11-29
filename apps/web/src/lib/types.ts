@@ -611,8 +611,17 @@ export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_
 /** How well a hub entry is proven (distinct from severity and priority). */
 export type VulnAssurance = "verified" | "likely" | "uncertain" | "information";
 export interface ConfidenceFactor {
-  factor: "base" | "evidence" | "location" | "reproducible" | "corroborated" | "version_only" | "no_evidence" | "human";
+  factor: "base" | "evidence" | "location" | "reproducible" | "corroborated" | "version_only" | "no_evidence" | "human" | "replayed" | "replay_failed";
   points: number;
+}
+/** Last controlled replay of a web entry. */
+export interface VulnReplay {
+  at: string;
+  outcome: "reproduced" | "not_reproduced";
+  request: string;
+  evidence: string;
+  requests: number;
+  byUserId: string;
 }
 export type VulnSource = "pr" | "repo_scan" | "infra" | "backup" | "web" | "cloud";
 
@@ -701,6 +710,7 @@ export interface Vulnerability {
   validatedAt: string | null;
   validatedById: string | null;
   validationNote: string | null;
+  replay: VulnReplay | null;
   assigneeId: string | null;
   team: string | null;
   dueAt: string | null;

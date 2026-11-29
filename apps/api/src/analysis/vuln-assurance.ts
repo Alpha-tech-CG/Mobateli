@@ -34,10 +34,12 @@ export interface AssuranceHints {
   versionOnly?: boolean;
   /** Seen by a second engine or rule (corroboration). */
   corroborated?: boolean;
+  /** Outcome of a controlled replay of the request that raised it. */
+  replay?: "reproduced" | "not_reproduced";
 }
 
 export interface ConfidenceFactor {
-  factor: "base" | "evidence" | "location" | "reproducible" | "corroborated" | "version_only" | "no_evidence" | "human";
+  factor: "base" | "evidence" | "location" | "reproducible" | "corroborated" | "version_only" | "no_evidence" | "human" | "replayed" | "replay_failed";
   points: number;
 }
 
@@ -70,6 +72,8 @@ export function vulnConfidence(h: AssuranceHints): VulnConfidence {
   if (assurance === "verified" && !hasEvidence && h.assurance === undefined) assurance = "likely";
   // A declared version is a hint, never a proof.
   if (h.versionOnly && assurance === "verified") assurance = "likely";
+  // A replay that no longer shows it: possibly fixed, possibly a fluke — to check.
+  if (h.replay === "not_reproduced" && assurance !== "information") assurance = "uncertain";
 
   const factors: ConfidenceFactor[] = [{ factor: "base", points: BASE[assurance] }];
   if (hasEvidence) factors.push({ factor: "evidence", points: 8 });
@@ -78,6 +82,8 @@ export function vulnConfidence(h: AssuranceHints): VulnConfidence {
   if (h.reproducible) factors.push({ factor: "reproducible", points: 8 });
   if (h.corroborated) factors.push({ factor: "corroborated", points: 10 });
   if (h.versionOnly) factors.push({ factor: "version_only", points: -15 });
+  if (h.replay === "reproduced") factors.push({ factor: "replayed", points: 12 });
+  if (h.replay === "not_reproduced") factors.push({ factor: "replay_failed", points: -30 });
 
   const raw = factors.reduce((s, f) => s + f.points, 0);
   // Each level keeps its band, so the score never contradicts the label.

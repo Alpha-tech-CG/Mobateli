@@ -209,7 +209,12 @@ async function probeTls(origin: URL, budget: Budget): Promise<TlsObservation | n
 }
 
 /** Collect all observations of one passive scan. */
-export async function collectWeb(originText: string, budget: Budget): Promise<{ obs: WebObservations }> {
+export async function collectWeb(
+  originText: string,
+  budget: Budget,
+  /** Probe only these sensitive paths (a replay checks one); all by default. */
+  opts: { paths?: readonly string[] } = {},
+): Promise<{ obs: WebObservations }> {
   const origin = await assertPublicOrigin(originText);
 
   const main = await fetchMain(origin, budget);
@@ -245,6 +250,7 @@ export async function collectWeb(originText: string, budget: Budget): Promise<{ 
 
   const paths: ExposedPath[] = [];
   for (const spec of SENSITIVE_PATHS) {
+    if (opts.paths && !opts.paths.includes(spec.path)) continue;
     const res = await get(new URL(spec.path, origin), budget);
     if (!res) continue;
     let matched = false;

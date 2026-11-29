@@ -23,7 +23,7 @@ export const DAST_USER_AGENT = "CodeGate-WebShield/1.0 (light active check, GET 
 const TIMEOUT_MS = 8_000;
 const MAX_BODY = 200_000;
 
-async function probe(origin: URL, point: InjectionPoint, value: string, budget: Budget): Promise<ProbeAnswer | null> {
+export async function probe(origin: URL, point: InjectionPoint, value: string, budget: Budget): Promise<ProbeAnswer | null> {
   const url = new URL(point.path, origin);
   if (url.origin !== origin.origin) return null;
   url.searchParams.set(point.param, value);
