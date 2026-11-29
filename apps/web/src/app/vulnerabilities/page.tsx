@@ -894,14 +894,14 @@ function Detail({
 }
 
 const FIX_REASONS: Record<string, string> = {
-  ecosystem_not_supported: "PR automatique disponible pour les dépendances npm uniquement.",
+  ecosystem_not_supported: "PR automatique disponible pour les dépendances npm, PyPI, Maven et Go uniquement.",
   no_fixed_version: "Aucune version corrigée connue pour toutes les vulnérabilités de ce paquet.",
   github_repository_required: "Le dépôt doit être un dépôt GitHub relié à l'App CodeGate.",
   fix_pr_exists: "Une PR de correctif existe déjà.",
   not_active: "Vulnérabilité déjà traitée.",
 };
 
-/** Remediation PR for a vulnerable npm dependency: planned here, opened after approval. */
+/** Remediation PR for a vulnerable dependency (npm, PyPI, Maven, Go): planned here, opened after approval. */
 function FixPr({ id }: { id: string }) {
   const [plan, setPlan] = useState<{ available: boolean; reason?: string; plan?: { repository: string; package: string; from: string; to: string } } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
