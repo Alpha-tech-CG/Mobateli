@@ -1134,6 +1134,153 @@ test("bruteforce shield: policies, target ownership and test guard rails", async
   assert.equal(verify.json().error, "private_address");
 });
 
+test("bruteforce shield: CodeGate login asks for a Turnstile CAPTCHA after 3 failures", async () => {
+  const { TURNSTILE_TEST_KEYS, SITEVERIFY_URL } = await import("../lib/turnstile.js");
+  const member = await app.inject({
+    method: "POST",
+    url: "/api/v1/organization/members",
+    headers: auth(),
+    payload: { email: "captcha-dev@acme.test", role: "developer" },
+  });
+  const password = member.json().tempPassword as string;
+  // Earlier tests failed logins from 127.0.0.1: start from clean counters so
+  // the per-IP CAPTCHA threshold (10) does not kick in here.
+  await prisma.authThrottle.deleteMany();
+  // A second app with Cloudflare's documented test keys; Cloudflare itself is faked.
+  const captchaApp = await buildApp({
+    ...loadConfig(),
+    TURNSTILE_SITE_KEY: TURNSTILE_TEST_KEYS.siteAlwaysPasses,
+    TURNSTILE_SECRET_KEY: TURNSTILE_TEST_KEYS.secretAlwaysPasses,
+  });
+  await captchaApp.ready();
+  const realFetch = globalThis.fetch;
+  let cloudflareCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (u === SITEVERIFY_URL) {
+      cloudflareCalls++;
+      const form = init!.body as URLSearchParams;
+      const ok = form.get("secret") === TURNSTILE_TEST_KEYS.secretAlwaysPasses && form.get("response") === TURNSTILE_TEST_KEYS.dummyToken;
+      return Response.json({ success: ok, "error-codes": ok ? [] : ["invalid-input-response"] });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    const login = (payload: Record<string, unknown>) =>
+      captchaApp.inject({ method: "POST", url: "/api/v1/auth/login", payload: { email: "captcha-dev@acme.test", ...payload } });
+    const wrong = ["not", "the", "password"].join("-");
+    assert.equal((await login({ password: wrong })).json().captcha, undefined);
+    assert.equal((await login({ password: wrong })).json().captcha, undefined);
+    const third = await login({ password: wrong });
+    assert.equal(third.json().error, "invalid_credentials");
+    assert.deepEqual(third.json().captcha, { provider: "turnstile", siteKey: TURNSTILE_TEST_KEYS.siteAlwaysPasses });
+
+    // Even the right password is refused without a solved challenge…
+    const noToken = await login({ password });
+    assert.equal(noToken.statusCode, 401);
+    assert.equal(noToken.json().error, "captcha_required");
+    assert.equal(cloudflareCalls, 0);
+    const badToken = await login({ password, captchaToken: "forged-token" });
+    assert.equal(badToken.json().error, "captcha_invalid");
+    // …and accepted with one; success clears the counter.
+    const ok = await login({ password, captchaToken: TURNSTILE_TEST_KEYS.dummyToken });
+    assert.equal(ok.statusCode, 200, ok.body);
+    assert.equal(cloudflareCalls, 2);
+    assert.equal((await login({ password })).statusCode, 200);
+
+    // Without the keys (the main app), no CAPTCHA is ever asked.
+    for (let i = 0; i < 3; i++) await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { email: "captcha-dev@acme.test", password: wrong } });
+    assert.equal((await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { email: "captcha-dev@acme.test", password } })).statusCode, 200);
+  } finally {
+    globalThis.fetch = realFetch;
+    await captchaApp.close();
+  }
+});
+
+test("bruteforce shield: OTP expiry runs in the background and stores no code", async (t) => {
+  const { lookup } = await import("node:dns/promises");
+  if (!(await lookup("example.com").then(() => true, () => false))) return t.skip("no DNS: the public-origin guard cannot pass");
+  const { otpExpiryClock } = await import("../routes/bruteforce.js");
+  const tgt = await app.inject({
+    method: "POST",
+    url: "/api/v1/bruteforce/targets",
+    headers: auth(),
+    payload: { name: "otp-expiry", origin: "https://example.com" },
+  });
+  const targetId = tgt.json().target.id as string;
+  // Ownership proof is tested elsewhere; here the target is taken as verified.
+  await prisma.bruteForceTarget.update({ where: { id: targetId }, data: { verifiedAt: new Date() } });
+
+  const realFetch = globalThis.fetch;
+  const realWait = otpExpiryClock.wait;
+  const seen: string[] = [];
+  let release!: () => void;
+  const waited = new Promise<void>((r) => (release = r));
+  otpExpiryClock.wait = () => waited; // the test decides when the delay is over
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (u === "https://example.com/api/otp/verify") {
+      seen.push(String(init?.body));
+      return Response.json({ ok: true }); // still accepted: the code lives too long
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    const payload = {
+      targetId,
+      testType: "otp_expiry",
+      endpoint: "/api/otp/verify",
+      testAccount: "qa@example.com",
+      validCode: "975310",
+      extraFields: { challenge: "ch-secret-77" },
+      expiryDelaySeconds: 300,
+    };
+    const started = await app.inject({ method: "POST", url: "/api/v1/bruteforce/tests", headers: auth(), payload });
+    assert.equal(started.statusCode, 202, started.body);
+    assert.equal(started.json().test.status, "running");
+    const again = await app.inject({ method: "POST", url: "/api/v1/bruteforce/tests", headers: auth(), payload });
+    assert.equal(again.json().error, "test_already_running");
+
+    release();
+    const id = started.json().test.id as string;
+    let row = await prisma.bruteForceTest.findUniqueOrThrow({ where: { id } });
+    for (let i = 0; i < 50 && row.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      row = await prisma.bruteForceTest.findUniqueOrThrow({ where: { id } });
+    }
+    assert.equal(row.status, "done");
+    assert.equal(row.result, "fail");
+    assert.match(row.summary, /encore accepté après 5 min/);
+    assert.equal(seen.length, 1);
+    assert.match(seen[0]!, /975310/, "the code was sent to the target…");
+    const stored = JSON.stringify(row) + JSON.stringify(await prisma.auditEvent.findMany({ where: { resourceId: targetId } }));
+    assert.doesNotMatch(stored, /975310|ch-secret-77/, "…but never stored");
+  } finally {
+    globalThis.fetch = realFetch;
+    otpExpiryClock.wait = realWait;
+  }
+});
+
+test("bruteforce shield: a background test lost with its process is marked interrupted", async () => {
+  const target = await prisma.bruteForceTarget.findFirstOrThrow({ where: { name: "staging" } });
+  const lost = await prisma.bruteForceTest.create({
+    data: {
+      targetId: target.id,
+      testType: "otp_expiry",
+      endpoint: "/otp",
+      attempts: 0,
+      result: "pending",
+      status: "running",
+      summary: "Mesure en cours",
+      evidence: { dueAt: new Date(Date.now() - 3600_000).toISOString() },
+    },
+  });
+  const res = await app.inject({ method: "GET", url: `/api/v1/bruteforce/tests/${lost.id}`, headers: auth() });
+  assert.equal(res.json().test.status, "done");
+  assert.equal(res.json().test.result, "warn");
+  assert.match(res.json().test.summary, /interrompue/);
+});
+
 test("backup shield: job, run report, integrity, restore test, token required", async () => {
   const create = await app.inject({
     method: "POST",
