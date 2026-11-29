@@ -7,7 +7,7 @@
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 
 // Env must be set before the app/db modules load their config.
 process.env.NODE_ENV = "test";
@@ -2033,3 +2033,109 @@ test("backup restore test: command per engine for PostgreSQL, MySQL and MongoDB;
   assert.equal(files.statusCode, 422);
   assert.equal(files.json().error, "restore_engine_unsupported");
 });
+
+// ─── Key management (cahier §10.3): versioned keys and rotation ───
+
+test("key rotation: legacy and old-key secrets re-encrypted under the new key, idempotent, resumable, audited", async () => {
+  const crypto = await import("../lib/crypto.js");
+  const { rotateEncryptedColumns } = await import("../lib/key-rotation.js");
+  const K1 = process.env.ENCRYPTION_KEY!;
+  const K2 = randomBytesB64();
+  // Platform settings are not tied to an organization: clear a previous run's.
+  await prisma.platformSetting.deleteMany({ where: { key: { startsWith: "it-rotation-" } } });
+  const org = await newOrg("it-keys");
+
+  // Secrets as an older deployment wrote them: legacy format under K1, and v2 under K1.
+  const k1Ring = await crypto.buildKeyring({ ENCRYPTION_KEY: K1, ENCRYPTION_KEY_ID: "k1" });
+  await prisma.user.update({ where: { id: org.userId }, data: { mfaSecret: crypto.encrypt("JBSWY3DPEHPK3PXP", K1) } });
+  await prisma.jiraConnection.create({
+    data: { organizationId: org.organizationId, baseUrl: "https://it.atlassian.net", email: "it@it-keys.test", projectKey: "SEC", apiTokenEncrypted: await k1Ring.seal("jira-token-it") },
+  });
+  await prisma.slackConnection.create({
+    data: { organizationId: org.organizationId, webhookUrlEncrypted: crypto.encrypt("https://hooks.slack.test/it", K1) },
+  });
+  for (let i = 0; i < 5; i++) {
+    await prisma.platformSetting.create({ data: { key: `it-rotation-${i}`, valueEncrypted: await k1Ring.seal(JSON.stringify({ i })) } });
+  }
+  // One corrupted value: reported by id, never blocks the others.
+  await prisma.platformSetting.create({ data: { key: "it-rotation-bad", valueEncrypted: "cg2.local-k1.AAAA.AAAA" } });
+
+  // The platform operator is the owner of the oldest organization: make this
+  // test's org the oldest for its duration (restored at the end), and use a
+  // second org's owner for the refusal case.
+  const orgRow = await prisma.organization.findUniqueOrThrow({ where: { id: org.organizationId } });
+  await prisma.organization.update({ where: { id: org.organizationId }, data: { createdAt: new Date("2000-01-01") } });
+  const operator = org.headers;
+  const outsider = await newOrg("it-keys-outsider");
+
+  // The operator adds K2 as the current key and keeps K1 as previous.
+  crypto.setKeyring(K1, await crypto.buildKeyring({ ENCRYPTION_KEY: K2, ENCRYPTION_KEY_ID: "k2", ENCRYPTION_KEYS_PREVIOUS: `k1:${K1}` }));
+
+  const inventory = await app.inject({ method: "GET", url: "/api/v1/platform/encryption-keys", headers: operator });
+  assert.equal(inventory.statusCode, 200, inventory.body);
+  assert.equal(inventory.json().kekRef, "local-k2");
+  assert.ok(inventory.json().stale >= 8);
+  // Not the platform operator: refused.
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/platform/encryption-keys/rotate", headers: outsider.headers, payload: {} })).statusCode, 403);
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/platform/encryption-keys/rotate", payload: {} })).statusCode, 401);
+
+  // Resumable: a run cut short returns a cursor, the next one continues from it.
+  let ticks = 0;
+  const partial = await rotateEncryptedColumns(K1, { batchSize: 2, timeBudgetMs: 1, now: () => (ticks++ < 4 ? 0 : 10) });
+  assert.equal(partial.done, false);
+  assert.ok(partial.cursor);
+  const rest = await app.inject({
+    method: "POST",
+    url: "/api/v1/platform/encryption-keys/rotate",
+    headers: operator,
+    payload: { batchSize: 2, cursor: partial.cursor },
+  });
+  assert.equal(rest.statusCode, 200, rest.body);
+  const report = rest.json();
+  assert.equal(report.done, true);
+  assert.equal(report.kekRef, "local-k2");
+  assert.equal(report.totals.failed, 1);
+  assert.deepEqual(report.columns.find((c: { column: string }) => c.column === "platformSetting.valueEncrypted").failedIds, ["it-rotation-bad"]);
+  assert.ok(!rest.body.includes("jira-token-it") && !rest.body.includes("JBSWY3DP"), "no plaintext in the report");
+
+  // Every row is now v2 under k2 and still decrypts to the original secret.
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: org.userId } });
+  const jira = await prisma.jiraConnection.findUniqueOrThrow({ where: { organizationId: org.organizationId } });
+  const slack = await prisma.slackConnection.findUniqueOrThrow({ where: { organizationId: org.organizationId } });
+  for (const v of [user.mfaSecret!, jira.apiTokenEncrypted, slack.webhookUrlEncrypted]) assert.ok(v.startsWith("cg2.local-k2."), v.slice(0, 20));
+  assert.equal(await crypto.openSecret(user.mfaSecret!, K1), "JBSWY3DPEHPK3PXP");
+  assert.equal(await crypto.openSecret(jira.apiTokenEncrypted, K1), "jira-token-it");
+  assert.equal(await crypto.openSecret(slack.webhookUrlEncrypted, K1), "https://hooks.slack.test/it");
+  const settings = await prisma.platformSetting.findMany({ where: { key: { startsWith: "it-rotation-" }, NOT: { key: "it-rotation-bad" } } });
+  assert.equal(settings.length, 5);
+  for (const s of settings) assert.ok(s.valueEncrypted.startsWith("cg2.local-k2."));
+  // K1 can now be retired: everything readable with K2 alone.
+  const k2Only = await crypto.buildKeyring({ ENCRYPTION_KEY: K2, ENCRYPTION_KEY_ID: "k2" });
+  assert.equal(await k2Only.open(jira.apiTokenEncrypted), "jira-token-it");
+
+  // Idempotent: a second run rewrites nothing.
+  const again = await rotateEncryptedColumns(K1);
+  assert.equal(again.totals.rotated, 0);
+  assert.equal(again.totals.failed, 1);
+  assert.equal(jira.apiTokenEncrypted, (await prisma.jiraConnection.findUniqueOrThrow({ where: { organizationId: org.organizationId } })).apiTokenEncrypted);
+
+  // Audited, with counts only.
+  const audit = await prisma.auditEvent.findFirst({ where: { action: "encryption_keys.rotated" }, orderBy: { createdAt: "desc" } });
+  assert.ok(audit);
+  assert.equal(audit.resourceId, "local-k2");
+  assert.ok(!JSON.stringify(audit.metadata).includes("jira-token-it"));
+
+  // Back to K1 as current (rotation in the other direction) for any later test.
+  await prisma.platformSetting.deleteMany({ where: { key: { startsWith: "it-rotation-" } } });
+  crypto.setKeyring(K1, await crypto.buildKeyring({ ENCRYPTION_KEY: K1, ENCRYPTION_KEY_ID: "k1", ENCRYPTION_KEYS_PREVIOUS: `k2:${K2}` }));
+  const back = await rotateEncryptedColumns(K1);
+  assert.equal(back.totals.failed, 0);
+  assert.ok(back.totals.rotated >= 3);
+  crypto.setKeyring(K1, await crypto.buildKeyring({ ENCRYPTION_KEY: K1, ENCRYPTION_KEY_ID: "k1" }));
+  await prisma.organization.update({ where: { id: org.organizationId }, data: { createdAt: orgRow.createdAt } });
+  assert.equal(await crypto.openSecret((await prisma.jiraConnection.findUniqueOrThrow({ where: { organizationId: org.organizationId } })).apiTokenEncrypted, K1), "jira-token-it");
+});
+
+function randomBytesB64(): string {
+  return randomBytes(32).toString("base64");
+}

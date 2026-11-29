@@ -16,7 +16,7 @@ import {
   shouldCreateRemediation,
 } from "../lib/linear.js";
 import { buildJiraIssue, createJiraIssue } from "../lib/jira.js";
-import { decrypt } from "../lib/crypto.js";
+import { openSecret } from "../lib/crypto.js";
 import { notifySlack } from "../lib/notify.js";
 import { fetchMrDiff, gitlabForOrg, setCommitStatus, upsertMrNote } from "../lib/gitlab.js";
 import type { PrAnalysisJob } from "../queues/pr-analysis.js";
@@ -269,7 +269,7 @@ export async function processPrAnalysis(
     });
     if (linear && !existing) {
       try {
-        const apiKey = decrypt(linear.apiKeyEncrypted, config.ENCRYPTION_KEY);
+        const apiKey = await openSecret(linear.apiKeyEncrypted, config.ENCRYPTION_KEY);
         const issue = buildRemediationIssue({
           repository: pr.repository.name,
           prNumber: pr.number,
@@ -327,7 +327,7 @@ export async function processPrAnalysis(
           {
             baseUrl: jira.baseUrl,
             email: jira.email,
-            apiToken: decrypt(jira.apiTokenEncrypted, config.ENCRYPTION_KEY),
+            apiToken: await openSecret(jira.apiTokenEncrypted, config.ENCRYPTION_KEY),
             projectKey: jira.projectKey,
           },
           issue,

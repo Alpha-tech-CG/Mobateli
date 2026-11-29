@@ -20,7 +20,7 @@ import {
   verifyEmailMessage,
 } from "../lib/email-templates.js";
 import { hashPassword, verifyPassword } from "../lib/password.js";
-import { encrypt, decrypt } from "../lib/crypto.js";
+import { openSecret, sealSecret } from "../lib/crypto.js";
 import { recordAudit } from "../lib/audit.js";
 import { notifySlack } from "../lib/notify.js";
 import {
@@ -339,7 +339,7 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
       if (totpRetry) {
         return reply.code(429).header("retry-after", totpRetry).send(tooManyAttempts(totpRetry));
       }
-      const secret = decrypt(user.mfaSecret!, config.ENCRYPTION_KEY);
+      const secret = await openSecret(user.mfaSecret!, config.ENCRYPTION_KEY);
       if (!authenticator.verify({ token: body.totp, secret })) {
         if (await registerFailure(totpKey, RULES.totpAccount)) {
           await reportLockout(user.organizationId, user.id, "totp");
@@ -420,7 +420,7 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
       const secret = authenticator.generateSecret();
       await prisma.user.update({
         where: { id: req.principal.userId },
-        data: { mfaSecret: encrypt(secret, config.ENCRYPTION_KEY) },
+        data: { mfaSecret: await sealSecret(secret, config.ENCRYPTION_KEY) },
       });
       const user = await prisma.user.findUniqueOrThrow({
         where: { id: req.principal.userId },
@@ -447,7 +447,7 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
       const totpKey = throttleKey("totp:acct", user.id);
       const retry = await lockedFor([totpKey]);
       if (retry) return reply.code(429).header("retry-after", retry).send(tooManyAttempts(retry));
-      const secret = decrypt(user.mfaSecret, config.ENCRYPTION_KEY);
+      const secret = await openSecret(user.mfaSecret, config.ENCRYPTION_KEY);
       if (!authenticator.verify({ token: body.totp, secret })) {
         await registerFailure(totpKey, RULES.totpAccount);
         return reply.code(401).send({ error: "invalid_totp" });

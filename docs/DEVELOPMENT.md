@@ -39,7 +39,10 @@ Copier `.env.example` → `.env` et renseigner au minimum `DATABASE_URL`, `JWT_S
 | `DATABASE_URL` | ✅ | `postgresql://codegate:codegate@127.0.0.1:5434/codegate` |
 | `REDIS_URL` | — | défaut `redis://127.0.0.1:6380` |
 | `JWT_SECRET` | ✅ | ≥ 32 caractères |
-| `ENCRYPTION_KEY` | ✅ | 32 octets encodés en base64 (AES-256-GCM) |
+| `ENCRYPTION_KEY` | ✅ | 32 octets encodés en base64 : clé de chiffrement de clés (KEK) locale courante |
+| `ENCRYPTION_KEY_ID` | — | identifiant de la clé courante, inscrit dans chaque chiffré (défaut `k1`) |
+| `ENCRYPTION_KEYS_PREVIOUS` | — | clés retirées encore lisibles, `id:base64,id:base64` (voir § 9.1) |
+| `KMS_KEY_ID` / `KMS_REGION` | — | clé AWS KMS (id, ARN ou alias) : les clés de données viennent alors de KMS |
 | `WEB_ORIGIN` | — | origine CORS en production (défaut `http://localhost:3000`) |
 | `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` / `GITHUB_WEBHOOK_SECRET` | — | GitHub App (sinon les routes GitHub renvoient 503) |
 | `VERCEL_WEBHOOK_SECRET` | — | vérification du webhook Vercel |
@@ -161,6 +164,28 @@ reste en production. Un déploiement d'aperçu ne migre jamais.
 - **SAML** (P3, SSO) : dashboard → Intégrations → IdP entityId/SSO URL/certificat ; métadonnées SP sur `/saml/:orgId/metadata`, ACS sur `/saml/:orgId/acs`.
 
 Les secrets d'intégration (clé Linear, URL Slack, secret TOTP) sont **chiffrés au repos** (AES-256-GCM) et ne sont jamais renvoyés par l'API.
+
+### 9.1 Clés de chiffrement : ajout, rotation, retrait (cahier §10.3)
+
+**Principe (chiffrement d'enveloppe).** Chaque secret a sa propre clé de données (DEK, 256 bits, aléatoire) ; le secret est chiffré par la DEK (AES-256-GCM) et la DEK est stockée à côté, chiffrée par une clé de chiffrement de clés (KEK). La KEK est soit locale (`ENCRYPTION_KEY`), soit une clé **AWS KMS** (`KMS_KEY_ID`, qui ne quitte jamais AWS : `GenerateDataKey` / `Decrypt`). Format stocké : `cg2.<kek>.<DEK chiffrée>.<secret chiffré>`, où `<kek>` vaut `local-<ENCRYPTION_KEY_ID>` ou `kms-<empreinte de la clé>` (l'ARN n'est pas stocké). L'en-tête est authentifié : un chiffré modifié ou redirigé vers une autre clé est refusé. Les anciens chiffrés (sans en-tête, d'avant la gestion des clés) restent lisibles avec la clé courante ou une clé précédente.
+
+Code : `apps/api/src/lib/crypto.ts` (`sealSecret` / `openSecret`, `LocalKeyProvider`, `KmsKeyProvider`), job : `apps/api/src/lib/key-rotation.ts`. Toute nouvelle colonne chiffrée doit être ajoutée à `ENCRYPTED_COLUMNS` dans ce fichier.
+
+**Ajouter une clé et faire la rotation (clé locale).**
+
+1. Générer la nouvelle clé : `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+2. Dans l'environnement de l'API **et** du worker :
+   - `ENCRYPTION_KEYS_PREVIOUS` ← ajouter l'ancienne clé avec son id, ex. `k1:<ancienne clé>` ;
+   - `ENCRYPTION_KEY` ← la nouvelle clé, `ENCRYPTION_KEY_ID` ← un nouvel id (ex. `k2`).
+   Redéployer. Les nouveaux secrets sont chiffrés sous `k2` ; les anciens se lisent toujours.
+3. Ré-chiffrer l'existant : la maintenance quotidienne (`/api/v1/cron/maintenance`) le fait par tranches de 15 s jusqu'à épuisement, ou l'opérateur de la plateforme (propriétaire de l'organisation plateforme) le déclenche :
+   - état : `GET /api/v1/platform/encryption-keys` → nombre de secrets par clé (`byKey`) et restants (`stale`) ;
+   - rotation : `POST /api/v1/platform/encryption-keys/rotate` `{}` (options : `batchSize`, `force: true` pour donner une nouvelle DEK à tout, `cursor` renvoyé quand la limite de 45 s est atteinte — relancer avec ce `cursor`, ou sans : le job est idempotent et saute ce qui est déjà à jour).
+   Chaque passage est journalisé (`encryption_keys.rotated`, comptes et ids uniquement, jamais de valeur). Les lignes illisibles sont listées par id (`failedIds`) sans bloquer les autres.
+
+**Retirer une clé.** Quand `GET …/encryption-keys` ne montre plus ni `legacy` ni `local-k1` (`stale` = 0, hors lignes en échec traitées à part), retirer `k1:` de `ENCRYPTION_KEYS_PREVIOUS` et redéployer. Une clé retirée trop tôt rend illisibles les secrets encore sous elle : vérifier l'inventaire d'abord. Garder une copie de l'ancienne clé dans le coffre de secrets le temps de la rétention des sauvegardes de la base (une sauvegarde restaurée contient des chiffrés sous l'ancienne clé).
+
+**Passer à AWS KMS.** Créer une clé KMS symétrique (`SYMMETRIC_DEFAULT`) avec la rotation automatique annuelle activée ; autoriser le rôle de l'API à `kms:GenerateDataKey` et `kms:Decrypt` sur cette clé (contexte de chiffrement `application=codegate`, `purpose=secret-dek`). Définir `KMS_KEY_ID` (et `KMS_REGION` si la région n'est pas dans l'environnement AWS), garder `ENCRYPTION_KEY` (lecture de l'existant), redéployer, puis lancer la rotation : tout passe sous `kms-…`. La rotation automatique de KMS ne demande aucun ré-chiffrement ; un changement de `KMS_KEY_ID` si, via la même procédure (les anciens blobs restent déchiffrables tant que l'IAM l'autorise). Les tests n'appellent jamais AWS (client KMS simulé).
 
 ## 10. Note Docker Desktop (Windows)
 
