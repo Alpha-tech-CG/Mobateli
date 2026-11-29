@@ -20,7 +20,7 @@ CodeGate ne remplace pas GitHub, Vercel ou Linear — **il les sécurise.** Chaq
 | Moteurs d'analyse (secrets, deps, SAST, décision) | TypeScript déterministe | `apps/api/src/analysis` | ✅ |
 | Schéma & accès données | Prisma + PostgreSQL | `packages/db` | ✅ |
 | Types & schémas Zod partagés | TypeScript | `packages/shared` | ✅ |
-| Moteur IA (explication, triage) | Python + FastAPI | `services/ai-engine` | 🧪 scaffold |
+| Explication IA des alertes (Claude, Gemini en alternative) | TypeScript + SDK Anthropic | `apps/api/src/lib/ai-explainer.ts` | ✅ |
 | Moteur de scan avancé | Rust | `services/scan-engine` | ⬜ prévu |
 | Infra locale | Docker Compose (Postgres, Redis) | `infra/docker` | ✅ |
 
