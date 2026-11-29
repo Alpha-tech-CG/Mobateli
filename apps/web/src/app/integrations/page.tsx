@@ -7,6 +7,7 @@ import { Shell } from "@/components/shell";
 import { useConfirm } from "@/components/confirm";
 import { Card, PageHeader, btn } from "@/components/ui";
 import { AzureDevopsCard, BitbucketCard } from "@/components/integrations/scm-cards";
+import { IdpLogsCard } from "@/components/idp-logs-card";
 
 export default function IntegrationsPage() {
   return (
@@ -142,6 +143,7 @@ function Integrations() {
       <BitbucketCard />
       <AzureDevopsCard />
       <JiraCard />
+      <IdpLogsCard />
       <ScimCard />
       <SamlCard />
     </div>

@@ -1,0 +1,104 @@
+[
+  {
+    "actor": { "id": "00uttidj01jqL21aM1d6", "type": "User", "alternateId": "John.Doe@example.com", "displayName": "John Doe", "detailEntry": null },
+    "client": {
+      "userAgent": { "rawUserAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_6) AppleWebKit/537.36", "os": "Mac OS X", "browser": "CHROME" },
+      "zone": null,
+      "device": "Computer",
+      "id": null,
+      "ipAddress": "203.0.113.10",
+      "geographicalContext": { "city": "New York", "state": "New York", "country": "United States", "postalCode": "10013", "geolocation": { "lat": 40.3157, "lon": -74.01 } }
+    },
+    "device": null,
+    "authenticationContext": { "authenticationProvider": null, "credentialProvider": null, "credentialType": null, "issuer": null, "interface": null, "authenticationStep": 0, "externalSessionId": "102bZDNFfWaQSyEZQuDgWt-uQ" },
+    "displayMessage": "User login to Okta",
+    "eventType": "user.session.start",
+    "outcome": { "result": "SUCCESS", "reason": null },
+    "published": "2026-11-28T10:00:00.000Z",
+    "securityContext": { "asNumber": 394089, "asOrg": "ASN 0000", "isp": "google", "domain": null, "isProxy": false },
+    "severity": "INFO",
+    "debugContext": { "debugData": { "requestId": "ab609228fe84ce59cdcbfa690bcce016", "requestUri": "/api/v1/authn", "url": "/api/v1/authn?" } },
+    "legacyEventType": "core.user_auth.login_success",
+    "transaction": { "type": "WEB", "id": "ab609228fe84ce59cdcbfa690bgce016", "detail": null },
+    "uuid": "dc9fd3c0-598c-11ef-8478-2b7584bf8d5a",
+    "version": "0",
+    "request": { "ipChain": [{ "ip": "203.0.113.10", "geographicalContext": { "city": "New York", "country": "United States" }, "version": "V4", "source": null }] },
+    "target": null
+  },
+  {
+    "actor": { "id": "00uttidj01jqL21aM1d6", "type": "User", "alternateId": "john.doe@example.com", "displayName": "John Doe" },
+    "client": { "ipAddress": "198.51.100.23", "geographicalContext": { "city": "Lagos", "country": "Nigeria" } },
+    "displayMessage": "User login to Okta",
+    "eventType": "user.session.start",
+    "outcome": { "result": "FAILURE", "reason": "INVALID_CREDENTIALS" },
+    "published": "2026-11-28T10:05:00.000Z",
+    "severity": "WARN",
+    "uuid": "e1a2b3c4-598c-11ef-8478-2b7584bf8d5a",
+    "version": "0",
+    "target": null
+  },
+  {
+    "actor": { "id": "00uttidj01jqL21aM1d6", "type": "User", "alternateId": "john.doe@example.com", "displayName": "John Doe" },
+    "client": { "ipAddress": "203.0.113.10" },
+    "displayMessage": "User single sign on to app",
+    "eventType": "user.authentication.sso",
+    "outcome": { "result": "SUCCESS", "reason": null },
+    "published": "2026-11-28T10:06:00.000Z",
+    "severity": "INFO",
+    "uuid": "f2a2b3c4-598c-11ef-8478-2b7584bf8d5a",
+    "version": "0",
+    "target": [{ "id": "0oa1gjh63g214q0Hq0g4", "type": "AppInstance", "alternateId": "Salesforce", "displayName": "Salesforce.com" }]
+  },
+  {
+    "actor": { "id": "00u1admin", "type": "User", "alternateId": "admin@example.com", "displayName": "Admin" },
+    "client": { "ipAddress": "203.0.113.200" },
+    "displayMessage": "Grant user privilege",
+    "eventType": "user.account.privilege.grant",
+    "outcome": { "result": "SUCCESS" },
+    "published": "2026-11-28T10:10:00.000Z",
+    "severity": "INFO",
+    "uuid": "a3a2b3c4-598c-11ef-8478-2b7584bf8d5a",
+    "version": "0",
+    "target": [{ "id": "00uttidj01jqL21aM1d6", "type": "User", "alternateId": "john.doe@example.com", "displayName": "John Doe" }]
+  },
+  {
+    "actor": { "id": "00u1admin", "type": "User", "alternateId": "admin@example.com", "displayName": "Admin" },
+    "client": { "ipAddress": "203.0.113.200" },
+    "displayMessage": "Add user to group membership",
+    "eventType": "group.user_membership.add",
+    "outcome": { "result": "SUCCESS" },
+    "published": "2026-11-28T10:11:00.000Z",
+    "severity": "INFO",
+    "uuid": "b4a2b3c4-598c-11ef-8478-2b7584bf8d5a",
+    "version": "0",
+    "target": [
+      { "type": "User", "alternateId": "jane@example.com", "displayName": "Jane" },
+      { "type": "UserGroup", "alternateId": "unknown", "displayName": "Okta Admins" }
+    ]
+  },
+  {
+    "actor": { "id": "00u1admin", "type": "User", "alternateId": "admin@example.com", "displayName": "Admin" },
+    "client": { "ipAddress": "203.0.113.200" },
+    "displayMessage": "Deactivate log stream",
+    "eventType": "system.log_stream.lifecycle.deactivate",
+    "outcome": { "result": "SUCCESS" },
+    "published": "2026-11-28T10:12:00.000Z",
+    "severity": "INFO",
+    "uuid": "c5a2b3c4-598c-11ef-8478-2b7584bf8d5a",
+    "version": "0",
+    "target": [{ "type": "LogStream", "displayName": "Splunk" }]
+  },
+  {
+    "actor": { "id": "00u1admin", "type": "User", "alternateId": "admin@example.com", "displayName": "Admin" },
+    "client": { "ipAddress": "203.0.113.200" },
+    "displayMessage": "Create API token",
+    "eventType": "system.api_token.create",
+    "outcome": { "result": "SUCCESS" },
+    "published": "2026-11-28T10:13:00.000Z",
+    "severity": "INFO",
+    "uuid": "d6a2b3c4-598c-11ef-8478-2b7584bf8d5a",
+    "version": "0",
+    "target": [{ "type": "Token", "displayName": "ci-token" }],
+    "debugContext": { "debugData": { "token": "00abcSECRET" } }
+  }
+]

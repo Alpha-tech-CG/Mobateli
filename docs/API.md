@@ -299,8 +299,15 @@ Règles appliquées aux PR et aux analyses de dépôt (moteur `config`) : Terraf
 
 | Méthode | Route | Rôle | Description |
 |---|---|---|---|
-| POST | `/api/v1/events` | owner/admin/security_manager (ou clé d'API `write`) | `{ format: codegate \| cloudtrail \| ecs, payload }` — 1 000 événements par lot, horodatage dans ±24 h / 30 j, IP validées, clés ressemblant à des secrets masquées dans `raw`, conservation 90 j. La détection tourne après la réponse |
+| POST | `/api/v1/events` | owner/admin/security_manager (ou clé d'API `write`) | `{ format: codegate \| cloudtrail \| ecs \| okta \| entra_signin \| entra_audit, payload }` — 1 000 événements par lot, horodatage dans ±24 h / 30 j, IP validées, clés ressemblant à des secrets masquées dans `raw`, conservation 90 j. La détection tourne après la réponse |
 | GET | `/api/v1/events` | SOC, sécurité, audit | Recherche (`type`, `source`, `ip`, `user`, `hours`, `limit`) |
+| GET | `/api/v1/integrations/idp-logs` | SOC, sécurité, audit | Connecteurs de journaux d'identité (Okta, Entra ID) : réglages non secrets, dernier passage, statut |
+| PUT | `/api/v1/integrations/idp-logs/okta` | owner/admin/security_manager | `{ authMode: "api_token", domain, apiToken }` ou `{ authMode: "oauth", domain, clientId, privateKey, keyId? }` — domaine `*.okta.com` uniquement, secret chiffré |
+| PUT | `/api/v1/integrations/idp-logs/entra` | owner/admin/security_manager | `{ tenantId, clientId, clientSecret }` — secret chiffré |
+| POST | `/api/v1/integrations/idp-logs/:provider/test` | owner/admin/security_manager | Authentifie et lit un événement par journal ; rien n'est stocké. 422 `{ error }` si refus |
+| POST | `/api/v1/integrations/idp-logs/:provider/pull` | owner/admin/security_manager | Synchronisation immédiate (au plus une par minute), puis détection sur la période couverte |
+| PATCH / DELETE | `/api/v1/integrations/idp-logs/:provider` | `{ enabled }` / owner, admin | Pause ou déconnexion (les événements importés restent) |
+| GET/POST | `/api/v1/cron/idp-logs` | `Bearer CRON_SECRET` | Passage périodique de tous les connecteurs actifs (aussi inclus dans la maintenance quotidienne) |
 | GET | `/api/v1/detection-rules` | tous | Règles intégrées (AUTH-001 force brute puis succès T1110, AUTH-002, AUTH-003 pulvérisation, NET-001 balayage de ports T1046, WEB-001 rafale WAF T1190, CLOUD-001 journalisation coupée T1562.008, CLOUD-002 clé d'accès créée, PRIV-001 élévation T1098) et personnalisées |
 | POST | `/api/v1/detection-rules` | owner/admin/security_manager | `{ code (ABC-123), name, severity, mitre[], definition }` — `single`, `threshold`, `distinct`, `sequence` (voir `ruleDefinitionSchema`) |
 | PATCH / DELETE | `/api/v1/detection-rules/:code` | idem | Activer / désactiver (règles intégrées comprises) ; supprimer une règle personnalisée |

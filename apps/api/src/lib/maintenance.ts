@@ -6,6 +6,7 @@ import { ensureOrgAssets, syncBackupJob } from "./assets.js";
 import { purgeOrphanPullRequestScopes, refreshThreatIntel } from "./vuln-hub.js";
 import { sendDueSummaries, takeSnapshot } from "./metrics.js";
 import { runDetection } from "./detection-runner.js";
+import { pullAllConnections } from "./idp-logs.js";
 import { remindExpiringExceptions } from "./exceptions.js";
 import { auditRotation, platformOrganizationId, rotateEncryptedColumns } from "./key-rotation.js";
 
@@ -27,6 +28,7 @@ export interface MaintenanceSummary {
   hub: { newAssets: number; backupsRechecked: number; cves: number; rescored: number };
   executive: { snapshots: number; summariesSent: number; eventsPurged: number };
   keys: { rotated: number; failed: number; done: boolean };
+  idpLogs: { connections: number; stored: number; errors: number };
 }
 
 /**
@@ -120,6 +122,9 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
     .deleteMany({ where: { eventTime: { lt: before(Math.min(90, config.RETENTION_DAYS)) } } })
     .then((r) => r.count)
     .catch(() => 0);
+  // Identity-provider logs (Okta, Entra ID) first, so detection sees them.
+  // Each pull runs its own detection sweep; a failing tenant never stops the rest.
+  const idpLogs = await pullAllConnections(config.ENCRYPTION_KEY).catch(() => ({ connections: 0, stored: 0, errors: 0 }));
   let snapshots = 0;
   for (const org of orgs) {
     await runDetection(org.id, config.ENCRYPTION_KEY, now).catch(() => undefined);
@@ -184,6 +189,7 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
   return {
     keys,
     executive: { snapshots, summariesSent, eventsPurged },
+    idpLogs,
     hub: { newAssets, backupsRechecked: allJobs.length, cves: intel.cves, rescored: intel.rescored },
     purged: {
       pullRequests: pullRequests.count,
