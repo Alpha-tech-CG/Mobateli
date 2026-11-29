@@ -34,73 +34,155 @@ import {
   Menu,
   X,
   ChevronUp,
+  ChevronRight,
+  Code2,
+  Network,
+  Landmark,
+  Settings,
+  BookOpen,
   type LucideIcon,
 } from "lucide-react";
 import { api, clearToken, getSession, getToken } from "@/lib/api";
 import { ConfirmProvider } from "@/components/confirm";
 
 type NavItem = { href: string; label: string; icon: LucideIcon };
+type NavGroup = { id: string; title: string; icon: LucideIcon; items: NavItem[] };
 
-/** Sidebar navigation, grouped by what the user is trying to do. */
-const NAV: { title: string; items: NavItem[] }[] = [
+/**
+ * What most people open every day: always visible, at the top.
+ * Everything else sits in a few groups that unfold on demand, so the menu
+ * reads in one glance instead of a long list of 27 links.
+ */
+const ESSENTIALS: NavItem[] = [
+  { href: "/dashboard", label: "Vue d'ensemble", icon: LayoutDashboard },
+  { href: "/vulnerabilities", label: "Vulnérabilités", icon: Bug },
+  { href: "/pull-requests", label: "Pull requests", icon: GitPullRequest },
+  { href: "/incidents", label: "Incidents", icon: Siren },
+  { href: "/approvals", label: "Approbations", icon: ClipboardCheck },
+];
+
+const GROUPS: NavGroup[] = [
   {
-    title: "Pilotage",
-    items: [
-      { href: "/dashboard", label: "Vue d'ensemble", icon: LayoutDashboard },
-      { href: "/executive", label: "Direction", icon: Gauge },
-      { href: "/incidents", label: "Incidents", icon: Siren },
-    ],
-  },
-  {
-    title: "Risques",
-    items: [
-      { href: "/vulnerabilities", label: "Vulnérabilités", icon: Bug },
-      { href: "/assets", label: "Actifs", icon: Boxes },
-      { href: "/compliance", label: "Conformité", icon: ListChecks },
-    ],
-  },
-  {
+    id: "code",
     title: "Code",
+    icon: Code2,
     items: [
-      { href: "/pull-requests", label: "Pull requests", icon: GitPullRequest },
       { href: "/repositories", label: "Dépôts", icon: FolderGit2 },
       { href: "/scans", label: "Analyser un dépôt", icon: ScanSearch },
       { href: "/policies", label: "Politiques", icon: ScrollText },
-      { href: "/settings/analysis", label: "Paramètres d'analyse", icon: SlidersHorizontal },
+      { href: "/deployments", label: "Déploiements", icon: Rocket },
+      { href: "/agent-guard", label: "Agents IA", icon: Bot },
     ],
   },
   {
-    title: "Production",
+    id: "infra",
+    title: "Infrastructure",
+    icon: Network,
     items: [
       { href: "/web-targets", label: "Applications web", icon: Globe },
       { href: "/servers", label: "Serveurs", icon: Server },
-      { href: "/bruteforce", label: "Brute force", icon: KeyRound },
       { href: "/backups", label: "Sauvegardes", icon: DatabaseBackup },
-      { href: "/deployments", label: "Déploiements", icon: Rocket },
-      { href: "/agent-guard", label: "Agent Guard", icon: Bot },
-      { href: "/approvals", label: "Approbations", icon: ClipboardCheck },
+      { href: "/bruteforce", label: "Tests de connexion", icon: KeyRound },
+      { href: "/assets", label: "Inventaire des actifs", icon: Boxes },
     ],
   },
   {
-    title: "Organisation",
+    id: "governance",
+    title: "Pilotage et conformité",
+    icon: Landmark,
+    items: [
+      { href: "/executive", label: "Vue direction", icon: Gauge },
+      { href: "/compliance", label: "Conformité", icon: ListChecks },
+      { href: "/audit", label: "Journal d'audit", icon: FileClock },
+    ],
+  },
+  {
+    id: "settings",
+    title: "Paramètres",
+    icon: Settings,
     items: [
       { href: "/integrations", label: "Intégrations", icon: Plug },
       { href: "/members", label: "Membres", icon: Users },
-      { href: "/audit", label: "Audit", icon: FileClock },
+      { href: "/settings/analysis", label: "Règles d'analyse", icon: SlidersHorizontal },
       { href: "/settings/api-keys", label: "Clés d'API", icon: KeySquare },
-      { href: "/settings/sso", label: "SSO (OIDC)", icon: LogIn },
+      { href: "/settings/sso", label: "Connexion SSO", icon: LogIn },
       { href: "/settings/billing", label: "Facturation", icon: CreditCard },
     ],
   },
 ];
 
+const OPEN_GROUPS_KEY = "codegate.nav.open";
+
+/** Groups the viewer opened last time (a per-browser convenience, never required). */
+function readOpenGroups(): string[] {
+  try {
+    const v: unknown = JSON.parse(window.localStorage.getItem(OPEN_GROUPS_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeOpenGroups(ids: string[]) {
+  try {
+    window.localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(ids));
+  } catch {
+    /* private mode, blocked storage: the menu still works */
+  }
+}
+
 const ACCOUNT_NAV: NavItem[] = [
   { href: "/account", label: "Mon compte", icon: UserRound },
   { href: "/settings/security", label: "Sécurité du compte", icon: ShieldCheck },
+  { href: "/guide", label: "Guide d'utilisation", icon: BookOpen },
 ];
 
 function isActive(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+function NavGroupSection({
+  group,
+  pathname,
+  open,
+  onToggle,
+}: {
+  group: NavGroup;
+  pathname: string;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const Icon = group.icon;
+  const hasActive = group.items.some((i) => isActive(pathname, i.href));
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className={`flex w-full cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors duration-150 hover:bg-muted ${
+          hasActive && !open ? "font-medium text-foreground" : "text-foreground/80"
+        }`}
+      >
+        <Icon className="size-4 shrink-0" aria-hidden />
+        <span className="flex-1 truncate">{group.title}</span>
+        {hasActive && !open ? <span className="size-1.5 rounded-full bg-primary" aria-label="contient la page en cours" /> : null}
+        <ChevronRight
+          className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
+          aria-hidden
+        />
+      </button>
+      {open ? (
+        <ul className="ml-[1.375rem] mt-0.5 space-y-0.5 border-l border-border pl-2">
+          {group.items.map((item) => (
+            <li key={item.href}>
+              <NavLink item={item} pathname={pathname} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
 }
 
 function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
@@ -110,8 +192,8 @@ function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
     <Link
       href={item.href}
       aria-current={active ? "page" : undefined}
-      className={`flex items-center gap-3 rounded-md px-3 py-1.5 text-sm transition-colors duration-150 ${
-        active ? "bg-primary text-on-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+      className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors duration-150 ${
+        active ? "bg-primary font-medium text-on-primary" : "text-foreground/80 hover:bg-muted hover:text-foreground"
       }`}
     >
       <Icon className="size-4 shrink-0" aria-hidden />
@@ -133,6 +215,25 @@ export function Shell({ children }: { children: ReactNode }) {
   const [role, setRole] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [userMenu, setUserMenu] = useState(false);
+  const [openGroups, setOpenGroups] = useState<string[] | null>(null);
+
+  // Remembered groups, plus the one holding the current page.
+  useEffect(() => {
+    const current = GROUPS.find((g) => g.items.some((i) => isActive(pathname, i.href)))?.id;
+    setOpenGroups((prev) => {
+      const base = prev ?? readOpenGroups();
+      return current && !base.includes(current) ? [...base, current] : base;
+    });
+  }, [pathname]);
+
+  function toggleGroup(id: string) {
+    setOpenGroups((prev) => {
+      const list = prev ?? [];
+      const next = list.includes(id) ? list.filter((g) => g !== id) : [...list, id];
+      writeOpenGroups(next);
+      return next;
+    });
+  }
 
   // Close the mobile drawer whenever the route changes.
   useEffect(() => {
@@ -194,20 +295,25 @@ export function Shell({ children }: { children: ReactNode }) {
         </button>
       </div>
       <nav className="flex-1 overflow-y-auto px-2 pb-4" aria-label="Navigation principale">
-        {NAV.map((section) => (
-          <div key={section.title} className="mt-4 first:mt-0">
-            <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-              {section.title}
-            </p>
-            <ul className="space-y-0.5">
-              {section.items.map((item) => (
-                <li key={item.href}>
-                  <NavLink item={item} pathname={pathname} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+        <ul className="space-y-0.5">
+          {ESSENTIALS.map((item) => (
+            <li key={item.href}>
+              <NavLink item={item} pathname={pathname} />
+            </li>
+          ))}
+        </ul>
+        <div className="mx-3 my-3 border-t border-border" />
+        <ul className="space-y-0.5">
+          {GROUPS.map((group) => (
+            <NavGroupSection
+              key={group.id}
+              group={group}
+              pathname={pathname}
+              open={(openGroups ?? []).includes(group.id)}
+              onToggle={() => toggleGroup(group.id)}
+            />
+          ))}
+        </ul>
       </nav>
       <div className="border-t border-border p-2">
         {userMenu ? (
