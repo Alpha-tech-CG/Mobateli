@@ -7,7 +7,7 @@ import { vulnConfidence } from "../analysis/vuln-assurance.js";
 import { evaluateWeb, type WebFinding } from "../analysis/web.js";
 import { assertPublicOrigin, TargetRejected } from "./bruteforce-runner.js";
 import { probe } from "./dast-scan.js";
-import { collectWeb, fetchOpenApi, inWindow, ScanStopped, webProof, type Budget } from "./web-scan.js";
+import { collectWeb, fetchOpenApi, inWindow, localBudget, ScanStopped, webProof } from "./web-scan.js";
 
 /**
  * Controlled replay of one Web Shield entry: the same requests, on the same
@@ -20,21 +20,8 @@ import { collectWeb, fetchOpenApi, inWindow, ScanStopped, webProof, type Budget 
 export const REPLAY_MAX_REQUESTS = 12;
 /** One replay per entry in this interval, so the button cannot hammer a site. */
 export const REPLAY_COOLDOWN_MS = 5 * 60_000;
-const PACE_MS = 200;
 
 export class ReplayError extends Error {}
-
-function replayBudget(max = REPLAY_MAX_REQUESTS): Budget {
-  return {
-    spent: 0,
-    max,
-    async next() {
-      if (this.spent >= this.max) throw new ScanStopped("budget");
-      if (this.spent) await new Promise((r) => setTimeout(r, PACE_MS));
-      this.spent++;
-    },
-  };
-}
 
 const categoryOf = (ruleId: string): WebFinding["category"] =>
   ruleId.startsWith("DAST_") ? "dast" : ruleId.startsWith("api.") ? "api" : ruleId === "web.sensitive_file" ? "exposure" : "headers";
@@ -60,7 +47,7 @@ export async function replayVulnerability(organizationId: string, vulnerabilityI
     throw new ReplayError("approval_required");
   }
 
-  const budget = replayBudget();
+  const budget = localBudget(REPLAY_MAX_REQUESTS);
   let found: WebFinding | null = null;
   let request: string;
   try {

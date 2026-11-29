@@ -43,6 +43,26 @@ export interface Budget {
   next(): Promise<void>;
 }
 
+/** A budget without a scan record (replay, sandbox): cap and pacing only. */
+export function localBudget(max: number, paceMs = PACE_MS): Budget {
+  return {
+    spent: 0,
+    max,
+    async next() {
+      if (this.spent >= this.max) throw new ScanStopped("budget");
+      if (this.spent && paceMs) await sleep(paceMs);
+      this.spent++;
+    },
+  };
+}
+
+/**
+ * Which origins a collector may reach. Production code always uses the
+ * public-origin guard; only the scanner sandbox (tests against local
+ * deliberately vulnerable apps) passes another one. Never reachable from the API.
+ */
+export type OriginGuard = (origin: string) => Promise<URL>;
+
 export function budgetFor(scanId: string, max: number): Budget {
   return {
     spent: 0,
@@ -213,9 +233,9 @@ export async function collectWeb(
   originText: string,
   budget: Budget,
   /** Probe only these sensitive paths (a replay checks one); all by default. */
-  opts: { paths?: readonly string[] } = {},
+  opts: { paths?: readonly string[]; guard?: OriginGuard } = {},
 ): Promise<{ obs: WebObservations }> {
-  const origin = await assertPublicOrigin(originText);
+  const origin = await (opts.guard ?? assertPublicOrigin)(originText);
 
   const main = await fetchMain(origin, budget);
 
