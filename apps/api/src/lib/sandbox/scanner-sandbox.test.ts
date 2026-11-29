@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { evaluateWeb, type WebFinding } from "../../analysis/web.js";
 import { collectDast } from "../dast-scan.js";
 import { collectWeb, localBudget } from "../web-scan.js";
-import { SANDBOX_OPENAPI, sandboxGuard, startSandbox, type RunningSandbox } from "./apps.js";
+import { SANDBOX_OPENAPI, sandboxGuard, startSandbox, type RunningSandbox } from "./apps.fixture.js";
 
 /**
  * Scanner sandbox: the real Web Shield collectors (passive and active) against

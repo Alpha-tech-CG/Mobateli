@@ -71,6 +71,9 @@ function looksLikePlaceholder(value: string): boolean {
   // An identifier-like word sequence (`password_confirmation_input`,
   // `user-api-token`) is a field name or label, not a credential.
   if (/^[a-z]+(?:[_.-][a-z]+)+$/i.test(value)) return true;
+  // A route or URL path (`/api/auth/forgot-password`): every segment a
+  // lowercase word, the kind of value a `reset_password:` key maps to.
+  if (/^(?:\/[a-z][a-z0-9]{0,31}(?:[_.-][a-z0-9]{1,31})*)+\/?$/.test(value) && (value.match(/\d/g)?.length ?? 0) <= 2) return true;
   // A password HASH in a standard format is not a usable credential
   // (bcrypt $2b$…, argon2, scrypt, Django pbkdf2_sha256$…).
   if (/^\$(2[aby]?|argon2(id|i|d)?|scrypt|s0|pbkdf2[-\w]*)\$/.test(value)) return true;

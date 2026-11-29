@@ -11,7 +11,7 @@ import {
   type Observation,
 } from "../../analysis/bruteforce.js";
 import { runOtpProbe, runResetProbe } from "../bruteforce-runner.js";
-import { startAuthSandbox, TEST_ACCOUNT, USED_TOKEN, VALID_OTP } from "./auth-apps.js";
+import { startAuthSandbox, TEST_ACCOUNT, USED_TOKEN, VALID_OTP } from "./auth-apps.fixture.js";
 
 /**
  * The real OTP and reset probes against a vulnerable and a hardened local
