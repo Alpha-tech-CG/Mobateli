@@ -16,7 +16,7 @@ export const ROLES = [
 ] as const;
 export type Role = (typeof ROLES)[number];
 
-export const SCM_PROVIDERS = ["github", "gitlab"] as const;
+export const SCM_PROVIDERS = ["github", "gitlab", "bitbucket", "azure_devops"] as const;
 export type ScmProvider = (typeof SCM_PROVIDERS)[number];
 
 /** Repository protection level — cf. cahier §6.1 */

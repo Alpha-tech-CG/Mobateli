@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, PageHeader, Notice, Th } from "@/components/ui";
 import type { Repository } from "@/lib/types";
+import { scmLabel } from "@/lib/scm-label";
 
 export default function RepositoriesPage() {
   return (
@@ -92,7 +93,7 @@ function Repositories() {
               {(repos ?? []).map((r) => (
                 <tr key={r.id} className="border-b border-border last:border-0 hover:bg-muted/50">
                   <td className="px-4 py-2 font-mono text-xs">{r.name}</td>
-                  <td className="px-4 py-2 text-xs">{r.provider}</td>
+                  <td className="px-4 py-2 text-xs">{scmLabel(r.provider)}</td>
                   <td className="px-4 py-2">
                     <select
                       aria-label={`Niveau de protection de ${r.name}`}

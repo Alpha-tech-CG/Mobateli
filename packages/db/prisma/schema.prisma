@@ -28,6 +28,8 @@ enum Role {
 enum ScmProvider {
   github
   gitlab
+  bitbucket
+  azure_devops
 }
 
 enum ProtectionLevel {
@@ -153,6 +155,8 @@ model Organization {
   linearConnection    LinearConnection?
   slackConnection     SlackConnection?
   gitlabConnection    GitlabConnection?
+  bitbucketConnection BitbucketConnection?
+  azureDevopsConnection AzureDevopsConnection?
   jiraConnection      JiraConnection?
   scimToken           ScimToken?
   samlConnection      SamlConnection?
@@ -798,6 +802,50 @@ model GitlabConnection {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("gitlab_connections")
+}
+
+/// Bitbucket Cloud connection (extension plateforme, Phase D). One workspace
+/// per organization. Credentials (workspace access token, or OAuth consumer
+/// key + secret) are a JSON object encrypted with lib/crypto.ts. The webhook
+/// secret must stay recoverable to recompute the HMAC, so it is encrypted
+/// rather than hashed.
+model BitbucketConnection {
+  id                     String   @id @default(uuid()) @db.Uuid
+  organizationId         String   @unique @db.Uuid
+  workspace              String
+  /// "access_token" | "oauth_consumer"
+  authType               String
+  credentialsEncrypted   String
+  webhookSecretEncrypted String
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("bitbucket_connections")
+}
+
+/// Azure DevOps Services connection (extension plateforme, Phase D). One
+/// Azure DevOps organization per CodeGate organization. Credentials (PAT, or
+/// Entra service principal) are an encrypted JSON object. Service hooks
+/// authenticate with HTTP basic auth: CodeGate generates the password and
+/// only keeps its SHA-256, like the GitLab webhook token.
+model AzureDevopsConnection {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @unique @db.Uuid
+  /// https://dev.azure.com/{organization}
+  organizationUrl      String
+  /// "pat" | "service_principal"
+  authType             String
+  credentialsEncrypted String
+  webhookUsername      String
+  webhookPasswordHash  String
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("azure_devops_connections")
 }
 
 /// SAML SSO connection (cahier §12.2 P3). The IdP cert is public (verification

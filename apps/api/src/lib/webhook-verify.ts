@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 /**
  * Verify a Vercel webhook signature (x-vercel-signature) — HMAC-SHA1 of the
@@ -50,4 +50,57 @@ export function verifyLinearSignature(
   const b = Buffer.from(expected);
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
+}
+
+/**
+ * Bitbucket Cloud webhooks with a secret carry `X-Hub-Signature:
+ * sha256=<hex>` — HMAC-SHA256 of the raw body, the same format as GitHub.
+ */
+export function verifyBitbucketSignature(
+  rawBody: Buffer,
+  signatureHeader: string | undefined,
+  secret: string,
+): boolean {
+  return verifyGithubSignature(rawBody, signatureHeader, secret);
+}
+
+/**
+ * Azure DevOps service hooks authenticate with HTTP basic auth. CodeGate only
+ * stores the SHA-256 of the password it generated; both the username and the
+ * password hash are compared in constant time.
+ */
+export function verifyBasicAuth(
+  authorizationHeader: string | undefined,
+  expectedUsername: string,
+  expectedPasswordSha256: string,
+): boolean {
+  if (!authorizationHeader || !/^basic /i.test(authorizationHeader)) return false;
+  let decoded: string;
+  try {
+    decoded = Buffer.from(authorizationHeader.slice(6).trim(), "base64").toString("utf8");
+  } catch {
+    return false;
+  }
+  const sep = decoded.indexOf(":");
+  if (sep < 0) return false;
+  const user = createHash("sha256").update(decoded.slice(0, sep)).digest();
+  const pass = createHash("sha256").update(decoded.slice(sep + 1)).digest();
+  const userOk = timingSafeEqual(user, createHash("sha256").update(expectedUsername).digest());
+  const passOk = timingSafeEqual(pass, Buffer.from(expectedPasswordSha256, "hex"));
+  return userOk && passOk;
+}
+
+/**
+ * Replay window for providers whose deliveries carry no signed timestamp: the
+ * event's own date (inside the verified body) must be recent. Deliveries are
+ * also claimed by body digest for the whole idempotence TTL (7 days), so a
+ * captured request cannot be played again under a new delivery id.
+ */
+export const SCM_REPLAY_WINDOW_MS = 24 * 3600 * 1000;
+
+export function isStaleEvent(isoDate: unknown, now = Date.now()): boolean {
+  if (typeof isoDate !== "string") return false;
+  const t = Date.parse(isoDate);
+  if (Number.isNaN(t)) return false;
+  return now - t > SCM_REPLAY_WINDOW_MS || t - now > 5 * 60_000;
 }

@@ -95,7 +95,7 @@ export interface PullRequestListItem {
   status: PullRequestStatus;
   repository: string;
   repositoryId: string;
-  provider: "github" | "gitlab";
+  provider: "github" | "gitlab" | "bitbucket" | "azure_devops";
   /** Problems only; `dependenciesAnalyzed` is every dependency the PR adds. */
   counts: { findings: number; secrets: number; dependencies: number; dependenciesAnalyzed: number };
   createdAt: string;
@@ -452,7 +452,7 @@ export type ScanPhase = "download" | "extract" | "analysis" | "dependencies" | "
 export interface RepositoryRow {
   id: string;
   name: string;
-  provider: "github" | "gitlab";
+  provider: "github" | "gitlab" | "bitbucket" | "azure_devops";
   defaultBranch: string;
   autoScan: boolean;
   scannable: boolean;

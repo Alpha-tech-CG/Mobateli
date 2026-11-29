@@ -18,7 +18,7 @@ import {
 import { buildJiraIssue, createJiraIssue } from "../lib/jira.js";
 import { openSecret } from "../lib/crypto.js";
 import { notifySlack } from "../lib/notify.js";
-import { fetchMrDiff, gitlabForOrg, setCommitStatus, upsertMrNote } from "../lib/gitlab.js";
+import { scmClientFor } from "../lib/scm.js";
 import type { PrAnalysisJob } from "../queues/pr-analysis.js";
 import type { AppConfig } from "../config.js";
 import { repositoryAsset } from "../lib/assets.js";
@@ -50,13 +50,12 @@ export async function processPrAnalysis(
     data: { status: "analyzing" },
   });
 
-  // Fetch the diff from the SCM (GitHub App, or GitLab API token).
-  const gitlab =
-    pr.repository.provider === "gitlab"
-      ? await gitlabForOrg(pr.repository.organizationId, config.ENCRYPTION_KEY)
-      : null;
-  if (!gitlab && pr.repository.installationId == null) {
-    // No way to read this PR's code (GitLab not connected, GitHub repo without
+  // Fetch the diff from the SCM: GitHub App, or the organization's GitLab /
+  // Bitbucket / Azure DevOps connection.
+  const isGithub = pr.repository.provider === "github";
+  const scm = isGithub ? null : await scmClientFor(config, pr.repository, pr);
+  if (isGithub ? pr.repository.installationId == null : !scm) {
+    // No way to read this PR's code (SCM not connected, GitHub repo without
     // an App installation). Analyzing an empty diff would show it "passed" —
     // say instead that nothing was checked and a human must review it.
     await prisma.pullRequest.update({
@@ -76,8 +75,8 @@ export async function processPrAnalysis(
 
   let diff: string | null = null;
   try {
-    diff = gitlab
-      ? await fetchMrDiff(gitlab, pr.repository.externalId, pr.number)
+    diff = scm
+      ? await scm.fetchDiff()
       : await fetchPrDiff(
           config,
           Number(pr.repository.installationId),
@@ -123,7 +122,7 @@ export async function processPrAnalysis(
   // .codegateignore is read from the default branch, never from the PR head:
   // a PR must not be able to exempt itself (see ignore.ts).
   let ignoreFile: string | null = null;
-  if (!gitlab) {
+  if (isGithub) {
     try {
       ignoreFile = await fetchDefaultBranchFile(
         config,
@@ -362,9 +361,9 @@ export async function processPrAnalysis(
     }
   }
 
-  // ── Feedback SCM (GitHub check run / GitLab commit status + commentaire) ──
+  // ── Feedback SCM (GitHub check run / statut + commentaire unique ailleurs) ──
   if (pr.headSha == null) return;
-  if (!gitlab && pr.repository.installationId == null) return;
+  if (!scm && pr.repository.installationId == null) return;
 
   const policies = await prisma.policy.findMany({
     where: {
@@ -383,10 +382,10 @@ export async function processPrAnalysis(
   const installationId = Number(pr.repository.installationId);
 
   try {
-    if (gitlab) {
-      const state = enforcement.conclusion === "success" || enforcement.conclusion === "neutral" ? "success" : "failed";
-      await setCommitStatus(gitlab, pr.repository.externalId, pr.headSha, state, enforcement.title);
-      await upsertMrNote(gitlab, pr.repository.externalId, pr.number, comment);
+    if (scm) {
+      const verdict = enforcement.conclusion === "success" || enforcement.conclusion === "neutral" ? "success" : "failed";
+      await scm.setStatus(verdict, enforcement.title);
+      await scm.upsertComment(comment);
     } else {
       await createCheckRun(config, installationId, pr.repository.name, pr.headSha, {
         conclusion: enforcement.conclusion,
@@ -411,6 +410,7 @@ export async function processPrAnalysis(
         conclusion: enforcement.conclusion,
         blocked: enforcement.blocked,
         protectionLevel: pr.repository.protectionLevel,
+        provider: pr.repository.provider,
       },
     });
   } catch (err) {

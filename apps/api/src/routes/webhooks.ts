@@ -16,6 +16,7 @@ import { notifySlack } from "../lib/notify.js";
 import { requestApproval } from "../lib/approvals.js";
 import { closePullRequestScope, syncSafely } from "../lib/vuln-hub.js";
 import { repositoryAllowed, type Billing } from "../lib/billing/billing.js";
+import { scmWebhookRoutes } from "./scm-webhooks.js";
 
 /** Heuristic: was this PR likely opened by an AI coding agent? (cahier §5.1) */
 export function looksAiGenerated(authorLogin: string, title: string, body: string): boolean {
@@ -404,6 +405,9 @@ export async function webhookRoutes(
     { parseAs: "buffer" },
     (_req, body, done) => done(null, body),
   );
+
+  // Bitbucket Cloud + Azure DevOps (same raw-body parser as above).
+  await scmWebhookRoutes(app, config, jobs);
 
   app.post("/webhooks/github", async (req, reply) => {
     const webhookSecret = (await getGithubSettings(config))?.webhookSecret;
