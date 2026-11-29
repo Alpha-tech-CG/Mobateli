@@ -59,6 +59,12 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
       if (currentFile && !files.includes(currentFile)) files.push(currentFile);
       continue;
     }
+    // A deleted file's new side: no file to attribute lines to (without this,
+    // the header itself would count as an added line of the previous file).
+    if (raw.startsWith("+++ /dev/null")) {
+      currentFile = null;
+      continue;
+    }
     if (OLD_FILE_HEADER.test(raw) || raw.startsWith("diff ") || raw.startsWith("index ")) {
       continue;
     }

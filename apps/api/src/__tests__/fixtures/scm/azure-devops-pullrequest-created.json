@@ -45,8 +45,8 @@
         "reviewerUrl": null,
         "vote": 0,
         "id": "2ea2d095-48f9-4cd6-9966-62f6f574096c",
-        "displayName": "[Mobile]\Mobile Team",
-        "uniqueName": "vstfs:///Classification/TeamProject/f0811a3b-8c8a-4e43-a3bf-9a049b4835bd\Mobile Team",
+        "displayName": "[Mobile]\\Mobile Team",
+        "uniqueName": "vstfs:///Classification/TeamProject/f0811a3b-8c8a-4e43-a3bf-9a049b4835bd\\Mobile Team",
         "isContainer": true
       }
     ],
