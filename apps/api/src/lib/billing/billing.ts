@@ -388,7 +388,7 @@ function idOf(v: string | { id: string } | null | undefined): string | null {
 export async function repositoryAllowed(
   billing: Billing,
   organizationId: string,
-  provider: "github" | "gitlab",
+  provider: "github" | "gitlab" | "bitbucket" | "azure_devops",
   externalId: string,
 ): Promise<boolean> {
   if (!billing.enabled) return true;

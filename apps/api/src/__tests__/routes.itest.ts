@@ -2713,6 +2713,8 @@ test("billing: limits, Checkout, Portal and an idempotent signed webhook", async
   } finally {
     await billingApp.close();
   }
+});
+
 test("server agent 2.1: package versions matched against OSV feed the hub; auth.log events open AUTH-001", async () => {
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
@@ -2797,6 +2799,8 @@ test("server agent 2.1: package versions matched against OSV feed the hub; auth.
   }
   assert.equal(brute.length, 1);
   assert.equal(brute[0]!.eventCount, 11);
+});
+
 test("idp logs: Okta and Entra connections — secrets encrypted, idempotent pull raises AUTH-001 and PRIV-001", async () => {
   const org = await newOrg("it-idp");
   const { pullConnection } = await import("../lib/idp-logs.js");
@@ -2882,6 +2886,8 @@ test("idp logs: Okta and Entra connections — secrets encrypted, idempotent pul
   assert.equal(del.statusCode, 200);
   assert.equal(await prisma.idpLogConnection.count({ where: { organizationId: org.organizationId } }), 1);
   assert.equal(await prisma.securityEvent.count({ where: { organizationId: org.organizationId, source: "okta" } }), 12);
+});
+
 test("scanner worker: skipped without a Docker worker, ZAP active under approval, Prowler skipped without connector, results into the hub", async () => {
   const { processScannerRun } = await import("../lib/scanner-worker/runner.js");
   const { writeFile } = await import("node:fs/promises");

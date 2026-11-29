@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { repositoryAllowed, type Billing } from "../lib/billing/billing.js";
 import { createHash } from "node:crypto";
 import { prisma } from "@codegate/db";
 import type { AppConfig } from "../config.js";
@@ -48,7 +49,7 @@ async function confirmAccess(config: AppConfig, provider: Provider, organization
   }
 }
 
-async function ingest(config: AppConfig, provider: Provider, organizationId: string, ev: ScmEvent, jobs: Jobs) {
+async function ingest(config: AppConfig, provider: Provider, organizationId: string, ev: ScmEvent, jobs: Jobs, billing: Billing) {
   if (ev.kind === "ignore") return "ignored";
   if (ev.kind === "close") {
     const repo = await prisma.repository.findUnique({
@@ -67,6 +68,8 @@ async function ingest(config: AppConfig, provider: Provider, organizationId: str
   const owned = await prisma.repository.findUnique({ where, select: { organizationId: true } });
   if (owned && owned.organizationId !== organizationId) throw new ForeignRepositoryError();
   if (!owned) await confirmAccess(config, provider, organizationId, ev);
+  // Same plan limit as GitHub and GitLab: a new repository beyond it is not tracked.
+  if (!(await repositoryAllowed(billing, organizationId, provider, ev.repository.externalId))) return "plan_limit_reached";
 
   const repoRow = await prisma.repository.upsert({
     where,
@@ -152,7 +155,7 @@ export async function scmWebhookRoutes(app: FastifyInstance, config: AppConfig, 
     if (!(await jobs.claimDelivery(claim))) return reply.code(200).send({ status: "duplicate" });
 
     try {
-      const status = await ingest(config, provider, organizationId, ev, jobs);
+      const status = await ingest(config, provider, organizationId, ev, jobs, app.billing);
       return reply.code(status === "accepted" ? 202 : 200).send({ status });
     } catch (err) {
       if (err instanceof ForeignRepositoryError) {
