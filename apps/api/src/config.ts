@@ -5,6 +5,9 @@ import { z } from "zod";
  * crash the process — a security product never starts in a half-configured
  * state (cahier §13.4).
  */
+const unsetIfEmpty = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((v) => (v === "" ? undefined : v), schema.optional());
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   API_PORT: z.coerce.number().int().positive().default(4000),
@@ -96,14 +99,31 @@ const envSchema = z.object({
   // Resend. Without a key, development logs the emails instead.
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().min(3).default("CodeGate <onboarding@resend.dev>"),
+  // ─── Billing SaaS (Stripe, cahier §9.5) ───────────────
+  // Without STRIPE_SECRET_KEY the platform is self-hosted: no plan, no limit.
+  // A live key is refused outside production so that dev/test can only ever
+  // reach Stripe's test mode.
+  // An empty line in .env (`STRIPE_SECRET_KEY=`) means "not configured".
+  STRIPE_SECRET_KEY: unsetIfEmpty(
+    z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/, "STRIPE_SECRET_KEY doit être une clé secrète Stripe (sk_… ou rk_…)"),
+  ),
+  STRIPE_WEBHOOK_SECRET: unsetIfEmpty(z.string().startsWith("whsec_")),
+  // Stripe Price ids (price_…) of the self-serve plans.
+  STRIPE_PRICE_STARTUP: unsetIfEmpty(z.string().startsWith("price_")),
+  STRIPE_PRICE_BUSINESS: unsetIfEmpty(z.string().startsWith("price_")),
   // Public base URL of this API — used to build SAML SP entityId/ACS URLs.
   PUBLIC_API_URL: z.url().default("http://localhost:4000"),
 });
 
+const guardedEnvSchema = envSchema.refine(
+  (c) => c.NODE_ENV === "production" || !/^(sk|rk)_live_/.test(c.STRIPE_SECRET_KEY ?? ""),
+  { path: ["STRIPE_SECRET_KEY"], message: "clé Stripe live refusée hors production (utilisez le mode test)" },
+);
+
 export type AppConfig = z.infer<typeof envSchema>;
 
 export function loadConfig(): AppConfig {
-  const parsed = envSchema.safeParse(process.env);
+  const parsed = guardedEnvSchema.safeParse(process.env);
   if (!parsed.success) {
     // Flatten but never print secret values — only the failing keys.
     const issues = parsed.error.issues

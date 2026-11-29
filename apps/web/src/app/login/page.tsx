@@ -12,6 +12,7 @@ const SSO_ERRORS: Record<string, string> = {
   email_not_verified: "Votre fournisseur d'identité n'a pas confirmé votre adresse e-mail.",
   account_disabled: "Ce compte a été désactivé.",
   user_in_other_org: "Ce compte appartient à une autre organisation.",
+  plan_limit_reached: "Votre organisation a atteint le nombre de membres de son plan : demandez à un administrateur de libérer un siège ou de changer de plan.",
   state_expired: "La connexion a pris trop de temps : recommencez.",
   browser_mismatch: "La connexion doit être terminée dans le navigateur où elle a commencé.",
   idp_refused: "Le fournisseur d'identité a refusé la connexion.",

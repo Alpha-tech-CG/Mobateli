@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, planLimitText } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, KpiCard, PageHeader, btn, Notice, Th } from "@/components/ui";
 import { ScoreBadge } from "@/components/score";
@@ -55,9 +55,10 @@ function Servers() {
       load();
     } catch (err) {
       setError(
-        err instanceof ApiError && err.status === 403
+        planLimitText(err) ??
+        (err instanceof ApiError && err.status === 403
           ? "Votre rôle ne permet pas de connecter un serveur."
-          : "Connexion du serveur impossible.",
+          : "Connexion du serveur impossible."),
       );
     } finally {
       setBusy(false);

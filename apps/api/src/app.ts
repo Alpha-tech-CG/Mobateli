@@ -37,12 +37,26 @@ import { oidcRoutes } from "./routes/oidc.js";
 import { detectionRoutes } from "./routes/detection.js";
 import { complianceRoutes } from "./routes/compliance.js";
 import { executiveRoutes } from "./routes/executive.js";
+import { billingRoutes, stripeWebhookRoutes } from "./routes/billing.js";
+import { Billing, type BillingStripeClient } from "./lib/billing/billing.js";
 import { getRedis } from "./lib/redis.js";
 import { createJobs } from "./lib/jobs.js";
 import { configureKeyring } from "./lib/crypto.js";
 import { keyRotationRoutes } from "./routes/key-rotation.js";
 
-export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
+declare module "fastify" {
+  interface FastifyInstance {
+    /** SaaS plans and limits (cahier §9.5); disabled when self-hosted. */
+    billing: Billing;
+  }
+}
+
+export interface BuildOptions {
+  /** Tests inject a mocked Stripe client — never a network call. */
+  stripeClient?: BillingStripeClient;
+}
+
+export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Promise<FastifyInstance> {
   // Fails the boot when KMS is configured but its SDK/client cannot be set up.
   await configureKeyring(config);
   const app = Fastify({
@@ -106,6 +120,20 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     reply.log.error(err);
     return reply.code(500).send({ error: "internal_error" });
   });
+
+  app.decorate(
+    "billing",
+    new Billing({
+      secretKey: config.STRIPE_SECRET_KEY,
+      webhookSecret: config.STRIPE_WEBHOOK_SECRET,
+      prices: {
+        ...(config.STRIPE_PRICE_STARTUP ? { startup: config.STRIPE_PRICE_STARTUP } : {}),
+        ...(config.STRIPE_PRICE_BUSINESS ? { business: config.STRIPE_PRICE_BUSINESS } : {}),
+      },
+      webOrigin: config.WEB_ORIGIN,
+      client: opts.stripeClient,
+    }),
+  );
 
   const jobs = createJobs(config, getRedis(config.REDIS_URL), app.log);
 
@@ -177,6 +205,9 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(async (instance) => {
     await oidcRoutes(instance, config);
   });
+  await app.register(billingRoutes);
+  // Own scope: Stripe signs the exact bytes, so this route keeps a raw body.
+  await app.register(stripeWebhookRoutes);
   // Encapsulated scope: the raw-body parser applies to webhooks only.
   await app.register(async (instance) => {
     await webhookRoutes(instance, config, jobs);
