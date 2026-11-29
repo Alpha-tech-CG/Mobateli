@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { prisma } from "@codegate/db";
 import { oidcConnectionSchema } from "@codegate/shared";
 import type { AppConfig } from "../config.js";
-import { decrypt, encrypt } from "../lib/crypto.js";
+import { openSecret, sealSecret } from "../lib/crypto.js";
 import { hashPassword } from "../lib/password.js";
 import { recordAudit } from "../lib/audit.js";
 import {
@@ -65,7 +65,7 @@ export async function oidcRoutes(app: FastifyInstance, config: AppConfig) {
     const data = {
       issuer: body.issuer,
       clientId: body.clientId,
-      clientSecretEncrypted: encrypt(body.clientSecret, config.ENCRYPTION_KEY),
+      clientSecretEncrypted: await sealSecret(body.clientSecret, config.ENCRYPTION_KEY),
       allowedDomains: body.allowedDomains,
       jitProvisioning: body.jitProvisioning,
     };
@@ -132,7 +132,7 @@ export async function oidcRoutes(app: FastifyInstance, config: AppConfig) {
       const d = await discover(conn.issuer);
       const idToken = await exchangeCode(d, {
         clientId: conn.clientId,
-        clientSecret: decrypt(conn.clientSecretEncrypted, config.ENCRYPTION_KEY),
+        clientSecret: await openSecret(conn.clientSecretEncrypted, config.ENCRYPTION_KEY),
         code: q.code,
         redirectUri: redirectUri(orgId),
         verifier: state.verifier,
@@ -143,6 +143,8 @@ export async function oidcRoutes(app: FastifyInstance, config: AppConfig) {
       let user = await prisma.user.findUnique({ where: { email } });
       if (!user) {
         if (!conn.jitProvisioning) throw new OidcError("user_not_provisioned");
+        // JIT provisioning takes a seat like an invitation does.
+        if (!(await app.billing.check(orgId, "members")).allowed) throw new OidcError("plan_limit_reached");
         user = await prisma.user.create({
           data: {
             organizationId: orgId,

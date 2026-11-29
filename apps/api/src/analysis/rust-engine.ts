@@ -322,6 +322,12 @@ function dedupeKey(f: FindingResult): string {
   return `${f.filePath ?? ""}|${f.line ?? ""}|${family(f)}`;
 }
 
+/** The finding, noting one more engine that reported it. */
+export function withCorroboration(f: FindingResult, by: string): FindingResult {
+  const list = f.corroboratedBy ?? [];
+  return list.includes(by) ? f : { ...f, corroboratedBy: [...list, by] };
+}
+
 /**
  * Merge engine findings into the base findings, de-duplicating by
  * file+line+family. The Rust finding wins on a collision (it carries
@@ -331,9 +337,11 @@ export function mergeRustFindings(
   base: FindingResult[],
   engine: FindingResult[],
 ): FindingResult[] {
-  const byKey = new Map<string, FindingResult>();
-  for (const f of engine) byKey.set(dedupeKey(f), f);
-  const merged = [...engine];
+  // The rules found the same issue the taint engine proved: two engines agree.
+  const seenByRules = new Set(base.map(dedupeKey));
+  const tagged = engine.map((f) => (seenByRules.has(dedupeKey(f)) ? withCorroboration(f, "rules") : f));
+  const byKey = new Set(engine.map(dedupeKey));
+  const merged = [...tagged];
   for (const f of base) {
     if (!byKey.has(dedupeKey(f))) merged.push(f);
   }

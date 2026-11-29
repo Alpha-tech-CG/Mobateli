@@ -1,0 +1,53 @@
+{
+  "_source": "Transcribed from Bitbucket Cloud 'Event payloads' documentation (pullrequest:created, Repository / Pull request / Owner entities). Field values are the documentation's examples.",
+  "actor": {
+    "type": "user",
+    "nickname": "emmap1",
+    "display_name": "Emma",
+    "uuid": "{a54f16da-24e9-4d7f-a3a7-b1ba2cd98aa3}",
+    "links": { "html": { "href": "https://bitbucket.org/emmap1/" } }
+  },
+  "repository": {
+    "type": "repository",
+    "uuid": "{673a6070-3421-46c9-9d48-90745f7bfe8e}",
+    "full_name": "team_name/repo_name",
+    "name": "repo_name",
+    "scm": "git",
+    "is_private": true,
+    "website": "",
+    "links": { "html": { "href": "https://bitbucket.org/team_name/repo_name" } },
+    "owner": { "type": "team", "username": "team_name", "display_name": "Team Name", "uuid": "{a1b2c3d4-0000-0000-0000-000000000001}" },
+    "workspace": { "type": "workspace", "slug": "team_name", "name": "Team Name", "uuid": "{a1b2c3d4-0000-0000-0000-000000000001}" },
+    "project": { "type": "project", "key": "PROJ", "name": "Untitled project", "uuid": "{a1b2c3d4-0000-0000-0000-000000000002}" }
+  },
+  "pullrequest": {
+    "type": "pullrequest",
+    "id": 1,
+    "title": "Title of pull request",
+    "description": "Description of pull request",
+    "state": "OPEN",
+    "author": { "type": "user", "nickname": "emmap1", "display_name": "Emma", "uuid": "{a54f16da-24e9-4d7f-a3a7-b1ba2cd98aa3}" },
+    "source": {
+      "branch": { "name": "branch2" },
+      "commit": { "hash": "d3c84f3c1a50" },
+      "repository": { "type": "repository", "full_name": "team_name/repo_name", "name": "repo_name", "uuid": "{673a6070-3421-46c9-9d48-90745f7bfe8e}" }
+    },
+    "destination": {
+      "branch": { "name": "master" },
+      "commit": { "hash": "ce5965ddd289" },
+      "repository": { "type": "repository", "full_name": "team_name/repo_name", "name": "repo_name", "uuid": "{673a6070-3421-46c9-9d48-90745f7bfe8e}" }
+    },
+    "merge_commit": { "hash": "764413d85e29" },
+    "participants": [],
+    "reviewers": [],
+    "close_source_branch": true,
+    "closed_by": null,
+    "reason": "",
+    "created_on": "2015-04-06T15:23:38.179678+00:00",
+    "updated_on": "2015-04-06T15:23:38.205705+00:00",
+    "links": {
+      "self": { "href": "https://api.bitbucket.org/2.0/repositories/team_name/repo_name/pullrequests/1" },
+      "html": { "href": "https://bitbucket.org/team_name/repo_name/pull-requests/1" }
+    }
+  }
+}

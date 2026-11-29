@@ -115,6 +115,24 @@ export const CORPUS: CorpusCase[] = [
     expect: [],
   },
   {
+    id: "fp-route-paths",
+    category: "secrets",
+    description: "Chemins d'API dont le nom contient « password » ou « token » (routes, pas des secrets)",
+    files: [
+      {
+        path: "src/routes.ts",
+        content: [
+          "const ENDPOINTS = {",
+          '  reset_password: "/api/auth/forgot-password",',
+          '  refresh_token: "/api/v1/auth/refresh-token",',
+          "};",
+          "",
+        ].join("\n"),
+      },
+    ],
+    expect: [],
+  },
+  {
     id: "fp-placeholders",
     category: "secrets",
     description: "Valeurs de remplacement et lectures de variables d'environnement",

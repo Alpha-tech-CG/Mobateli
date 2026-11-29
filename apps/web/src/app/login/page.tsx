@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, setToken, ApiError } from "@/lib/api";
 import { AuthShell, AuthField, AuthSubmit, authInput } from "@/components/auth-shell";
+import { Turnstile } from "@/components/turnstile";
 
 const SSO_ERRORS: Record<string, string> = {
   user_not_provisioned: "Votre compte n'existe pas encore dans CodeGate : demandez à un administrateur de vous inviter.",
@@ -12,6 +13,7 @@ const SSO_ERRORS: Record<string, string> = {
   email_not_verified: "Votre fournisseur d'identité n'a pas confirmé votre adresse e-mail.",
   account_disabled: "Ce compte a été désactivé.",
   user_in_other_org: "Ce compte appartient à une autre organisation.",
+  plan_limit_reached: "Votre organisation a atteint le nombre de membres de son plan : demandez à un administrateur de libérer un siège ou de changer de plan.",
   state_expired: "La connexion a pris trop de temps : recommencez.",
   browser_mismatch: "La connexion doit être terminée dans le navigateur où elle a commencé.",
   idp_refused: "Le fournisseur d'identité a refusé la connexion.",
@@ -26,6 +28,10 @@ export default function LoginPage() {
   const [mfa, setMfa] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Set once the API asks for a CAPTCHA (after several failures).
+  const [captchaSiteKey, setCaptchaSiteKey] = useState<string | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaRound, setCaptchaRound] = useState(0);
 
   // Return from the SSO (OIDC): the session arrives in the URL fragment,
   // which is never sent to a server. It is removed from the address bar at once.
@@ -48,7 +54,12 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      const body = { email, password, ...(mfa && totp ? { totp } : {}) };
+      const body = {
+        email,
+        password,
+        ...(mfa && totp ? { totp } : {}),
+        ...(captchaToken ? { captchaToken } : {}),
+      };
       const res = await api<{ token: string }>("/api/v1/auth/login", {
         method: "POST",
         body: JSON.stringify(body),
@@ -57,7 +68,20 @@ export default function LoginPage() {
       router.replace("/dashboard");
     } catch (err) {
       const code = err instanceof ApiError ? err.code : "";
-      if (code === "mfa_required") {
+      const captcha = err instanceof ApiError ? (err.body?.captcha as { siteKey?: string } | undefined) : undefined;
+      if (captcha?.siteKey) {
+        setCaptchaSiteKey(captcha.siteKey);
+        // A Turnstile token is single-use: every new attempt needs a new one.
+        setCaptchaToken(null);
+        setCaptchaRound((n) => n + 1);
+      }
+      if (code === "captcha_required") {
+        setError("Après plusieurs échecs, confirmez que vous n'êtes pas un robot, puis réessayez.");
+      } else if (code === "captcha_invalid") {
+        setError("La vérification anti-robot a échoué. Recommencez-la.");
+      } else if (code === "too_many_attempts") {
+        setError("Trop de tentatives. Réessayez dans quelques minutes.");
+      } else if (code === "mfa_required") {
         setMfa(true);
         setError("Saisissez le code à 6 chiffres de votre application d'authentification.");
       } else if (code === "invalid_credentials") {
@@ -125,8 +149,16 @@ export default function LoginPage() {
             Mot de passe oublié ?
           </Link>
         </p>
+        {captchaSiteKey ? (
+          <Turnstile
+            siteKey={captchaSiteKey}
+            resetKey={captchaRound}
+            onToken={setCaptchaToken}
+            onError={() => setError("Impossible d'afficher la vérification anti-robot. Rechargez la page.")}
+          />
+        ) : null}
         {error ? <p className="text-[13px] text-[#e8836f]">{error}</p> : null}
-        <AuthSubmit busy={busy}>{busy ? "Connexion…" : "Se connecter"}</AuthSubmit>
+        <AuthSubmit busy={busy || (!!captchaSiteKey && !captchaToken)}>{busy ? "Connexion…" : "Se connecter"}</AuthSubmit>
       </form>
     </AuthShell>
   );

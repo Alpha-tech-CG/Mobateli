@@ -95,7 +95,7 @@ export interface PullRequestListItem {
   status: PullRequestStatus;
   repository: string;
   repositoryId: string;
-  provider: "github" | "gitlab";
+  provider: "github" | "gitlab" | "bitbucket" | "azure_devops";
   /** Problems only; `dependenciesAnalyzed` is every dependency the PR adds. */
   counts: { findings: number; secrets: number; dependencies: number; dependenciesAnalyzed: number };
   createdAt: string;
@@ -141,6 +141,16 @@ export interface FindingDetails {
   observationReason?: string;
   cwe?: string;
   owasp?: string;
+  /** Plain-language explanation written by an AI — display only. */
+  ai?: AiExplanation;
+}
+
+export interface AiExplanation {
+  explanation: string;
+  fix: string;
+  provider: "claude" | "gemini";
+  model: string;
+  generatedAt: string;
 }
 
 /** Per-rule false-positive rate (pilot metric). */
@@ -322,11 +332,20 @@ export interface BruteForceTarget {
   verifiedAt: string | null;
 }
 
-export type BruteForceResult = "pass" | "warn" | "fail";
+/** "pending" while a background test (OTP expiry) waits. */
+export type BruteForceResult = "pass" | "warn" | "fail" | "pending";
 
 export interface BruteForceTestRow {
   id: string;
-  testType: "login_lockout" | "account_enumeration";
+  testType:
+    | "login_lockout"
+    | "account_enumeration"
+    | "otp"
+    | "reset_password"
+    | "distributed_attack"
+    | "api_abuse"
+    | "otp_expiry";
+  status?: "done" | "running";
   endpoint: string;
   attempts: number;
   blockedAfter: number | null;
@@ -334,10 +353,19 @@ export interface BruteForceTestRow {
   result: BruteForceResult;
   summary: string;
   evidence: {
-    observations?: { attempt: number; status: number; ms: number; blocked: boolean }[];
+    observations?: { attempt: number; status: number; ms: number; blocked: boolean; identity?: number }[];
     existing?: { attempt: number; status: number; ms: number }[];
     missing?: { attempt: number; status: number; ms: number }[];
-    testAccount?: string;
+    testAccount?: string | null;
+    /** Distributed attack: headers that varied between identities. */
+    headersRotated?: string[];
+    /** API abuse: answers per HTTP status, and the second key's answer. */
+    statuses?: Record<string, number>;
+    retryAfter?: string | null;
+    secondKey?: { status: number } | null;
+    /** OTP expiry. */
+    delaySeconds?: number;
+    dueAt?: string;
   };
   createdAt: string;
   target: { name: string; origin: string; environment: string };
@@ -452,7 +480,7 @@ export type ScanPhase = "download" | "extract" | "analysis" | "dependencies" | "
 export interface RepositoryRow {
   id: string;
   name: string;
-  provider: "github" | "gitlab";
+  provider: "github" | "gitlab" | "bitbucket" | "azure_devops";
   defaultBranch: string;
   autoScan: boolean;
   scannable: boolean;
@@ -607,7 +635,22 @@ export type AssetType =
   | "database"
   | "backup";
 export type AssetStatus = "active" | "inactive" | "deleted" | "quarantined";
-export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_positive";
+export type VulnStatus = "open" | "in_progress" | "fixed" | "accepted" | "false_positive" | "mitigated";
+/** How well a hub entry is proven (distinct from severity and priority). */
+export type VulnAssurance = "verified" | "likely" | "uncertain" | "information";
+export interface ConfidenceFactor {
+  factor: "base" | "evidence" | "location" | "reproducible" | "corroborated" | "version_only" | "no_evidence" | "human" | "replayed" | "replay_failed";
+  points: number;
+}
+/** Last controlled replay of a web entry. */
+export interface VulnReplay {
+  at: string;
+  outcome: "reproduced" | "not_reproduced";
+  request: string;
+  evidence: string;
+  requests: number;
+  byUserId: string;
+}
 export type VulnSource = "pr" | "repo_scan" | "infra" | "backup" | "web" | "cloud";
 
 export interface AssetVulnStats {
@@ -688,6 +731,14 @@ export interface Vulnerability {
   remediation: string | null;
   status: VulnStatus;
   statusReason: string | null;
+  assurance: VulnAssurance;
+  /** 0–100: quality of the proof. */
+  confidence: number;
+  confidenceDetail: ConfidenceFactor[] | null;
+  validatedAt: string | null;
+  validatedById: string | null;
+  validationNote: string | null;
+  replay: VulnReplay | null;
   assigneeId: string | null;
   team: string | null;
   dueAt: string | null;
@@ -698,7 +749,7 @@ export interface Vulnerability {
   firstSeenAt: string;
   lastSeenAt: string;
   resolvedAt: string | null;
-  asset: AssetRef;
+  asset: AssetRef & { environment?: string | null };
 }
 
 export interface VulnSummary {
@@ -709,6 +760,11 @@ export interface VulnSummary {
   bySeverity: Record<Severity, number>;
   bySource: Partial<Record<VulnSource, number>>;
   byStatus: Partial<Record<VulnStatus, number>>;
+  byAssurance?: Partial<Record<VulnAssurance, number>>;
+  /** Open high/critical not verified. */
+  toConfirm?: number;
+  /** Open entries per asset environment (unstated counts as production). */
+  byEnvironment?: { production: number; staging: number; development: number };
   overdue: number;
   slaCompliance: number | null;
   mttrCriticalDays: number | null;

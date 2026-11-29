@@ -1,0 +1,21 @@
+Nov 28 10:00:00 web1 sshd[2000]: Failed password for deploy from 203.0.113.7 port 50000 ssh2
+Nov 28 10:00:09 web1 sshd[2001]: Failed password for deploy from 203.0.113.7 port 50001 ssh2
+Nov 28 10:00:18 web1 sshd[2002]: Failed password for deploy from 203.0.113.7 port 50002 ssh2
+Nov 28 10:00:27 web1 sshd[2003]: Failed password for deploy from 203.0.113.7 port 50003 ssh2
+Nov 28 10:00:36 web1 sshd[2004]: Failed password for deploy from 203.0.113.7 port 50004 ssh2
+Nov 28 10:00:45 web1 sshd[2005]: Failed password for deploy from 203.0.113.7 port 50005 ssh2
+Nov 28 10:00:54 web1 sshd[2006]: Failed password for deploy from 203.0.113.7 port 50006 ssh2
+Nov 28 10:01:03 web1 sshd[2007]: Failed password for deploy from 203.0.113.7 port 50007 ssh2
+Nov 28 10:01:12 web1 sshd[2008]: Failed password for deploy from 203.0.113.7 port 50008 ssh2
+Nov 28 10:01:21 web1 sshd[2009]: Failed password for deploy from 203.0.113.7 port 50009 ssh2
+Nov 28 10:01:40 web1 sshd[2010]: Accepted password for deploy from 203.0.113.7 port 50010 ssh2
+Nov 28 10:02:00 web1 sshd[3001]: Invalid user Hunter2! from 198.51.100.9 port 41000
+Nov 28 10:02:01 web1 sshd[3001]: Failed password for invalid user Hunter2! from 198.51.100.9 port 41000 ssh2
+Nov 28 10:02:05 web1 sshd[3002]: Invalid user admin from 198.51.100.9 port 41002
+Nov 28 10:02:06 web1 sshd[3002]: Connection closed by invalid user admin 198.51.100.9 port 41002 [preauth]
+Nov 28 10:03:00 web1 sshd[3003]: Accepted publickey for ana from 192.0.2.10 port 52000 ssh2: ED25519 SHA256:abcdef
+Nov 28 10:04:00 web1 sudo:      ana : TTY=pts/0 ; PWD=/home/ana ; USER=root ; COMMAND=/usr/bin/psql postgres://app:S3cret@db/app
+Nov 28 10:04:10 web1 sudo:      bob : 3 incorrect password attempts ; TTY=pts/1 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow
+Nov 28 10:04:20 web1 sudo:      eve : user NOT in sudoers ; TTY=pts/2 ; PWD=/tmp ; USER=root ; COMMAND=/bin/bash
+Nov 28 10:05:00 web1 CRON[4000]: pam_unix(cron:session): session opened for user root(uid=0) by (uid=0)
+2026-11-28T10:06:00.123456+00:00 web1 sshd-session[5000]: Failed publickey for root from 2001:db8::5 port 1234 ssh2

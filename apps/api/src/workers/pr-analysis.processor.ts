@@ -16,14 +16,38 @@ import {
   shouldCreateRemediation,
 } from "../lib/linear.js";
 import { buildJiraIssue, createJiraIssue } from "../lib/jira.js";
-import { decrypt } from "../lib/crypto.js";
+import { openSecret } from "../lib/crypto.js";
 import { notifySlack } from "../lib/notify.js";
-import { fetchMrDiff, gitlabForOrg, setCommitStatus, upsertMrNote } from "../lib/gitlab.js";
+import { scmClientFor } from "../lib/scm.js";
 import type { PrAnalysisJob } from "../queues/pr-analysis.js";
 import type { AppConfig } from "../config.js";
 import { repositoryAsset } from "../lib/assets.js";
 import { syncSafely, syncVulnerabilities } from "../lib/vuln-hub.js";
 import { fromCodeAnalysis } from "../analysis/vuln-sources.js";
+import pino from "pino";
+import { enrichFindings } from "../lib/ai-explainer.js";
+import { captureError } from "../lib/telemetry/index.js";
+import { withSpan, withTraceContext } from "../lib/telemetry/tracing.js";
+import {
+  countPrOutcome,
+  observePrFirstResult,
+  observePrFull,
+  observePrStage,
+} from "../lib/telemetry/prometheus.js";
+
+type Outcome = "completed" | "escalated" | "skipped";
+
+/** One pipeline stage: a child span plus its duration in the stage histogram. */
+async function stage<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const start = performance.now();
+  try {
+    return await withSpan(`pr.analysis.${name}`, { "codegate.stage": name }, () => fn());
+  } finally {
+    observePrStage(name, (performance.now() - start) / 1000);
+  }
+}
+
+const aiLog = pino({ name: "ai-explainer", level: process.env.NODE_ENV === "test" ? "silent" : "info" });
 
 /**
  * Analyse one pull request: fetch the PR diff, run the deterministic analysis
@@ -37,26 +61,65 @@ export async function processPrAnalysis(
   /** False while BullMQ will retry (queue mode); inline mode has no retry. */
   attempt: { last: boolean } = { last: true },
 ): Promise<void> {
+  // §13.1 latency clock: from the webhook's arrival (queue wait included —
+  // that is what the developer waits for), or from now for an old job.
+  const clockStart = data.receivedAt ?? Date.now();
+  const mode = config.ANALYSIS_MODE;
+  const elapsed = () => (Date.now() - clockStart) / 1000;
+  const { trace: carrier, ...job } = data;
+  return withTraceContext(carrier, () =>
+    withSpan(
+      "pr.analysis",
+      { "codegate.pull_request.id": data.pullRequestId, "codegate.analysis.reason": data.reason, "codegate.analysis.mode": mode },
+      async (span) => {
+        try {
+          const outcome = await analyzePullRequest(config, job, attempt, () => observePrFirstResult(mode, elapsed()));
+          span.setAttribute("codegate.analysis.outcome", outcome);
+          if (outcome !== "skipped") {
+            observePrFull(mode, elapsed());
+            countPrOutcome(outcome);
+          }
+        } catch (err) {
+          // BullMQ retries: count and report only the final failure, not each
+          // attempt. Inline mode reports from jobs.ts (its only attempt).
+          if (attempt.last) {
+            countPrOutcome("failed");
+            if (mode === "queue") {
+              captureError(err, { area: "pr-analysis", tags: { pullRequestId: data.pullRequestId, mode } });
+            }
+          }
+          throw err;
+        }
+      },
+    ),
+  );
+}
+
+async function analyzePullRequest(
+  config: AppConfig,
+  data: PrAnalysisJob,
+  attempt: { last: boolean },
+  onFirstResult: () => void,
+): Promise<Outcome> {
   const { pullRequestId } = data;
 
   const pr = await prisma.pullRequest.findUnique({
     where: { id: pullRequestId },
     include: { repository: { include: { organization: { select: { analysisSettings: true } } } } },
   });
-  if (!pr) return; // PR deleted between enqueue and processing.
+  if (!pr) return "skipped"; // PR deleted between enqueue and processing.
 
   await prisma.pullRequest.update({
     where: { id: pr.id },
     data: { status: "analyzing" },
   });
 
-  // Fetch the diff from the SCM (GitHub App, or GitLab API token).
-  const gitlab =
-    pr.repository.provider === "gitlab"
-      ? await gitlabForOrg(pr.repository.organizationId, config.ENCRYPTION_KEY)
-      : null;
-  if (!gitlab && pr.repository.installationId == null) {
-    // No way to read this PR's code (GitLab not connected, GitHub repo without
+  // Fetch the diff from the SCM: GitHub App, or the organization's GitLab /
+  // Bitbucket / Azure DevOps connection.
+  const isGithub = pr.repository.provider === "github";
+  const scm = isGithub ? null : await scmClientFor(config, pr.repository, pr);
+  if (isGithub ? pr.repository.installationId == null : !scm) {
+    // No way to read this PR's code (SCM not connected, GitHub repo without
     // an App installation). Analyzing an empty diff would show it "passed" —
     // say instead that nothing was checked and a human must review it.
     await prisma.pullRequest.update({
@@ -71,19 +134,16 @@ export async function processPrAnalysis(
       resourceId: pr.id,
       metadata: { reason: "no_diff_source", provider: pr.repository.provider },
     });
-    return;
+    return "escalated";
   }
 
   let diff: string | null = null;
   try {
-    diff = gitlab
-      ? await fetchMrDiff(gitlab, pr.repository.externalId, pr.number)
-      : await fetchPrDiff(
-          config,
-          Number(pr.repository.installationId),
-          pr.repository.name,
-          pr.number,
-        );
+    diff = await stage("fetch_diff", () =>
+      scm
+        ? scm.fetchDiff()
+        : fetchPrDiff(config, Number(pr.repository.installationId), pr.repository.name, pr.number),
+    );
   } catch {
     diff = null;
   }
@@ -123,7 +183,7 @@ export async function processPrAnalysis(
   // .codegateignore is read from the default branch, never from the PR head:
   // a PR must not be able to exempt itself (see ignore.ts).
   let ignoreFile: string | null = null;
-  if (!gitlab) {
+  if (isGithub) {
     try {
       ignoreFile = await fetchDefaultBranchFile(
         config,
@@ -139,7 +199,8 @@ export async function processPrAnalysis(
   // its status, the organization/repository parameters, the human
   // false-positive verdicts. Binary engines (Semgrep, Trivy, native taint
   // engine) only run with a worker — reported as skipped in serverless mode.
-  const result = await runAnalysis(diff, {
+  const prDiff = diff;
+  const result = await stage("analyze", () => runAnalysis(prDiff, {
     settings: resolveAnalysisSettings(
       pr.repository.organization.analysisSettings,
       pr.repository.analysisSettings,
@@ -148,12 +209,16 @@ export async function processPrAnalysis(
     judge,
     ...(ignoreFile ? { isIgnored: parseIgnoreFile(ignoreFile) } : {}),
     runtime: { worker: config.ANALYSIS_MODE === "queue" },
-  });
+  }));
+  // Plain-language explanation of the main alerts (cahier §5.6, §9.4). After
+  // the verdict, which it cannot change: it only fills details.ai. No key or
+  // any failure: the deterministic explanation stands alone.
+  result.findings = await stage("explain", () => enrichFindings(config, result.findings, { log: aiLog }));
 
   // Replace previous findings for this PR (idempotent re-analysis), then
   // persist the new set and the decision — atomically, with retry on a
   // transient connection drop.
-  await withDbRetry(() =>
+  await stage("persist", () => withDbRetry(() =>
     prisma.$transaction([
       prisma.finding.deleteMany({ where: { pullRequestId: pr.id } }),
       prisma.dependency.deleteMany({ where: { pullRequestId: pr.id } }),
@@ -188,7 +253,9 @@ export async function processPrAnalysis(
         data: { riskScore: result.riskScore, status: result.status },
       }),
     ]),
-  );
+  ));
+  // The decision is on the PR page from here: the §13.1 "first result".
+  onFirstResult();
 
   // Vulnerability Hub (extension plateforme §4.6): index this PR's findings.
   await syncSafely(undefined, async () => {
@@ -269,7 +336,7 @@ export async function processPrAnalysis(
     });
     if (linear && !existing) {
       try {
-        const apiKey = decrypt(linear.apiKeyEncrypted, config.ENCRYPTION_KEY);
+        const apiKey = await openSecret(linear.apiKeyEncrypted, config.ENCRYPTION_KEY);
         const issue = buildRemediationIssue({
           repository: pr.repository.name,
           prNumber: pr.number,
@@ -327,7 +394,7 @@ export async function processPrAnalysis(
           {
             baseUrl: jira.baseUrl,
             email: jira.email,
-            apiToken: decrypt(jira.apiTokenEncrypted, config.ENCRYPTION_KEY),
+            apiToken: await openSecret(jira.apiTokenEncrypted, config.ENCRYPTION_KEY),
             projectKey: jira.projectKey,
           },
           issue,
@@ -362,9 +429,9 @@ export async function processPrAnalysis(
     }
   }
 
-  // ── Feedback SCM (GitHub check run / GitLab commit status + commentaire) ──
-  if (pr.headSha == null) return;
-  if (!gitlab && pr.repository.installationId == null) return;
+  // ── Feedback SCM (GitHub check run / statut + commentaire unique ailleurs) ──
+  if (pr.headSha == null) return "completed";
+  if (!scm && pr.repository.installationId == null) return "completed";
 
   const policies = await prisma.policy.findMany({
     where: {
@@ -382,13 +449,15 @@ export async function processPrAnalysis(
   const comment = buildPrComment(result, { suppressed: result.suppressed.length });
   const installationId = Number(pr.repository.installationId);
 
+  const headSha = pr.headSha;
   try {
-    if (gitlab) {
-      const state = enforcement.conclusion === "success" || enforcement.conclusion === "neutral" ? "success" : "failed";
-      await setCommitStatus(gitlab, pr.repository.externalId, pr.headSha, state, enforcement.title);
-      await upsertMrNote(gitlab, pr.repository.externalId, pr.number, comment);
+    await stage("feedback", async () => {
+    if (scm) {
+      const verdict = enforcement.conclusion === "success" || enforcement.conclusion === "neutral" ? "success" : "failed";
+      await scm.setStatus(verdict, enforcement.title);
+      await scm.upsertComment(comment);
     } else {
-      await createCheckRun(config, installationId, pr.repository.name, pr.headSha, {
+      await createCheckRun(config, installationId, pr.repository.name, headSha, {
         conclusion: enforcement.conclusion,
         title: enforcement.title,
         summary: comment,
@@ -401,6 +470,7 @@ export async function processPrAnalysis(
         comment,
       );
     }
+    });
     await recordAudit({
       organizationId: pr.repository.organizationId,
       actorType: "system",
@@ -411,6 +481,7 @@ export async function processPrAnalysis(
         conclusion: enforcement.conclusion,
         blocked: enforcement.blocked,
         protectionLevel: pr.repository.protectionLevel,
+        provider: pr.repository.provider,
       },
     });
   } catch (err) {
@@ -425,4 +496,5 @@ export async function processPrAnalysis(
     });
     throw err; // let the caller (BullMQ) retry the posting
   }
+  return "completed";
 }

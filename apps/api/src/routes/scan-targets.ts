@@ -46,6 +46,7 @@ export async function scanTargetRoutes(app: FastifyInstance, config: AppConfig) 
     const body = createScanTargetSchema.parse(req.body);
     const exists = await prisma.scanTarget.findUnique({ where: { organizationId_origin: { organizationId: orgId, origin: body.origin } } });
     if (exists) return reply.code(409).send({ error: "target_exists" });
+    if (await app.billing.refuseIfOverLimit(reply, orgId, "webTargets")) return;
     // Same origin already proven for BruteForce Shield: the proof carries over.
     const proven = await prisma.bruteForceTarget.findFirst({
       where: { organizationId: orgId, origin: body.origin, verifiedAt: { not: null } },

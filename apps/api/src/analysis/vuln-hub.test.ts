@@ -180,3 +180,25 @@ test("csv: quotes, escaped quotes, CRLF, semicolons and BOM", () => {
   ]);
   assert.throws(() => parseCsv("h\n1\n2\n3\n", 2), /too_many_rows/);
 });
+
+// ─── Environment ──────────────────────────────────────────────────────────
+
+test("priority: a dev or staging issue ranks below the same one in production", () => {
+  const prod = computePriority({ severity: "high", environment: "production" }).score;
+  const unstated = computePriority({ severity: "high" }).score;
+  const staging = computePriority({ severity: "high", environment: "staging" });
+  const dev = computePriority({ severity: "high", environment: "development" });
+  assert.equal(prod, unstated);
+  assert.equal(staging.score, prod - 10);
+  assert.equal(dev.score, prod - 20);
+  assert.equal(dev.factors.at(-1)!.factor, "environment");
+});
+
+test("organization score: the same critical weighs less outside production", () => {
+  const crit = { severity: "critical" as const, priorityScore: 80 };
+  const prod = organizationScore([{ ...crit, environment: "production" }]);
+  const staging = organizationScore([{ ...crit, environment: "staging" }]);
+  const dev = organizationScore([{ ...crit, environment: "development" }]);
+  assert.ok(prod < staging && staging < dev && dev < 100);
+  assert.equal(organizationScore([{ ...crit, environment: null }]), prod);
+});

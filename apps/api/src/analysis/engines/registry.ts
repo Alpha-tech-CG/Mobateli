@@ -9,7 +9,7 @@ import { detectPromptInjection } from "../prompt-injection.js";
 import { enrichDependencies } from "../dependency-intel.js";
 import { runSca, mergeScaIntoDependencies } from "../sca.js";
 import { scanSemgrep } from "../semgrep.js";
-import { corroborate, mergeRustFindings, runRustEngineDetailed } from "../rust-engine.js";
+import { corroborate, mergeRustFindings, runRustEngineDetailed, withCorroboration } from "../rust-engine.js";
 import type { FindingResult } from "../types.js";
 import type { AnalysisEngine } from "./engine.js";
 import { isSafeRelativePath } from "./paths.js";
@@ -21,13 +21,28 @@ import { isSafeRelativePath } from "./paths.js";
  * one issue twice while keeping genuinely distinct findings.
  */
 export function isDuplicateFinding(candidate: FindingResult, existing: FindingResult[]): boolean {
-  return existing.some(
+  return duplicateIndex(candidate, existing) >= 0;
+}
+
+function duplicateIndex(candidate: FindingResult, existing: FindingResult[]): number {
+  return existing.findIndex(
     (f) =>
       f.filePath === candidate.filePath &&
       f.line === candidate.line &&
       ((f.ruleId !== undefined && f.ruleId === candidate.ruleId) ||
         (f.cwe !== undefined && f.cwe === candidate.cwe)),
   );
+}
+
+/** Add Semgrep's findings: a new issue is appended, a known one is corroborated. */
+export function mergeSemgrepFindings(existing: FindingResult[], found: FindingResult[]): FindingResult[] {
+  const findings = [...existing];
+  for (const f of found) {
+    const i = duplicateIndex(f, findings);
+    if (i < 0) findings.push(f);
+    else findings[i] = withCorroboration(findings[i]!, "semgrep");
+  }
+  return findings;
 }
 
 // ── Core engines: deterministic, offline, run in this order ─────────────────
@@ -204,11 +219,7 @@ const semgrep: AnalysisEngine = {
       ...(cwd ? { cwd } : {}),
       onStatus: setStatus,
     });
-    return (t) => {
-      const findings = [...t.findings];
-      for (const f of found) if (!isDuplicateFinding(f, findings)) findings.push(f);
-      return { ...t, findings };
-    };
+    return (t) => ({ ...t, findings: mergeSemgrepFindings(t.findings, found) });
   },
 };
 

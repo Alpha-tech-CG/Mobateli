@@ -7,6 +7,7 @@ import { effectiveStatus } from "../lib/approvals.js";
 import { startActiveScan } from "../lib/dast-scan.js";
 import { openFixPr } from "../lib/remediation-pr.js";
 import type { AppConfig } from "../config.js";
+import { requestScannerRun } from "../lib/scanner-worker/requests.js";
 
 /**
  * Human approvals (cahier §5.4, §5.5, §10.5, US06). Reviewers decide in the
@@ -68,7 +69,14 @@ export async function approvalRoutes(app: FastifyInstance, config: AppConfig) {
       }
 
       // Phase D: an active scan of a production target, a remediation PR.
-      if (request.kind === "active_scan" && decided === "approved") {
+      if (request.kind === "active_scan" && decided === "approved" && (request.detail as { engine?: string }).engine === "zap") {
+        // ZAP active scan: runs in the scanner worker, which re-checks this approval.
+        const d = request.detail as { targetId?: string };
+        const run = d.targetId
+          ? await requestScannerRun(config, { organizationId: req.principal.organizationId, tool: "zap", mode: "active", scanTargetId: d.targetId, approvalId: id, requestedById: request.requestedById })
+          : null;
+        executed = run ? `zap_run_${run.status}:${run.id}` : "invalid_request";
+      } else if (request.kind === "active_scan" && decided === "approved") {
         const d = request.detail as { targetId?: string };
         const started = d.targetId ? await startActiveScan(req.principal.organizationId, d.targetId, request.requestedById, id) : { ok: false as const, error: "invalid_request" };
         executed = started.ok ? `active_scan_started:${started.scanId}` : started.error;

@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import forge from "node-forge";
 import { prisma } from "@codegate/db";
 import type { AppConfig } from "../config.js";
-import { decrypt, encrypt } from "./crypto.js";
+import { openSecret, sealSecret } from "./crypto.js";
 
 /**
  * Identity CodeGate signs its audit reports with (PAdES / PKCS#7 detached).
@@ -98,14 +98,14 @@ export async function getSigningIdentity(config: AppConfig): Promise<SigningIden
     const fresh = generateIdentity();
     try {
       row = await prisma.platformSetting.create({
-        data: { key: SETTING_KEY, valueEncrypted: encrypt(JSON.stringify(fresh), config.ENCRYPTION_KEY) },
+        data: { key: SETTING_KEY, valueEncrypted: await sealSecret(JSON.stringify(fresh), config.ENCRYPTION_KEY) },
       });
     } catch {
       // Another instance created it first: keep a single identity.
       row = await prisma.platformSetting.findUniqueOrThrow({ where: { key: SETTING_KEY } });
     }
   }
-  const stored = JSON.parse(decrypt(row.valueEncrypted, config.ENCRYPTION_KEY)) as StoredIdentity;
+  const stored = JSON.parse(await openSecret(row.valueEncrypted, config.ENCRYPTION_KEY)) as StoredIdentity;
   cached = {
     p12: Buffer.from(stored.p12, "base64"),
     passphrase: stored.passphrase,

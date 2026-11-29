@@ -145,12 +145,13 @@ export async function backupRoutes(app: FastifyInstance, config: AppConfig) {
         select: { type: true },
       });
       if (!job) return reply.code(404).send({ error: "not_found" });
-      if (job.type !== "postgres") {
+      // Database dumps only: files and other backups have no engine to restore into.
+      if (job.type !== "postgres" && job.type !== "mysql" && job.type !== "mongodb") {
         return reply.code(422).send({ error: "restore_engine_unsupported" });
       }
       return reply.code(202).send({
         command:
-          "sudo codegate-backup restore-test --engine postgres --file <dump> " +
+          `sudo codegate-backup restore-test --engine ${job.type} --file <dump> ` +
           "[--decrypt-cmd 'age -d -i /chemin/cle.txt'] --token-file /etc/codegate/backup.token",
       });
     },

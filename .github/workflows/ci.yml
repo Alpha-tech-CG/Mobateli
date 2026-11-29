@@ -99,7 +99,7 @@ jobs:
 
       - name: Integration tests
         working-directory: apps/api
-        run: node --import tsx --test --test-timeout=90000 "src/**/*.itest.ts"
+        run: node --import tsx --test --test-timeout=90000 --test-concurrency=1 "src/**/*.itest.ts"
 
       - name: Build web
         run: pnpm --filter @codegate/web build

@@ -2,8 +2,9 @@ import { chmodSync, copyFileSync, existsSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { buildApp } from "./app.js";
+import { waitUntil } from "@vercel/functions";
 import { loadConfig } from "./config.js";
+import { flushTelemetry, initTelemetry } from "./lib/telemetry/index.js";
 
 /**
  * Vercel serverless entry point. One Fastify instance is built per warm
@@ -34,7 +35,13 @@ function prepareEngine(): void {
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   prepareEngine();
-  app ??= buildApp(loadConfig())
+  app ??= (async () => {
+    const config = loadConfig();
+    // Before the app loads, so Prisma / undici spans are recorded.
+    await initTelemetry(config);
+    const { buildApp } = await import("./app.js");
+    return buildApp(config);
+  })()
     .then(async (instance) => {
       await instance.ready();
       return instance;
@@ -44,5 +51,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       throw err;
     });
   const instance = await app;
+  // The container may freeze once the response is sent: push buffered spans
+  // and error reports out first (no-op when telemetry is off).
+  res.once("finish", () => waitUntil(flushTelemetry()));
   instance.server.emit("request", req, res);
 }

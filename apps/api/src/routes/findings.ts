@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { prisma } from "@codegate/db";
+import { prisma, type Prisma } from "@codegate/db";
 import {
   findingFeedbackSchema,
   findingsQuerySchema,
@@ -10,6 +10,9 @@ import { recordAudit } from "../lib/audit.js";
 import { applyRepositoryVerdict } from "../lib/verdicts.js";
 import { rescorePullRequest } from "../lib/rescore.js";
 import { revocationGuide } from "../analysis/revocation.js";
+import type { AppConfig } from "../config.js";
+import type { FindingDetails, FindingResult } from "../analysis/types.js";
+import { explainWithAi, selectProvider } from "../lib/ai-explainer.js";
 
 /**
  * Findings triage and the team's verdicts (cahier §13.1, §13.3, US02; anti-
@@ -72,7 +75,7 @@ function needsFingerprint(finding: OwnedFinding, reply: FastifyReply) {
 
 const DISMISSING = new Set(["false_positive", "accepted_risk"]);
 
-export async function findingRoutes(app: FastifyInstance) {
+export async function findingRoutes(app: FastifyInstance, opts: { config?: AppConfig } = {}) {
   app.get("/api/v1/findings", { preHandler: [app.authenticate] }, async (req) => {
     const q = findingsQuerySchema.parse(req.query);
     const findings = await prisma.finding.findMany({
@@ -280,6 +283,56 @@ export async function findingRoutes(app: FastifyInstance) {
         metadata: { secretType: secret.secretType },
       });
       return { id, revoked: true, pullRequest: rescored };
+    },
+  );
+
+  // Plain-language explanation of one alert, on demand (cahier §5.6, §9.4):
+  // for alerts the PR analysis did not explain (beyond its cap, older ones).
+  // Stored in details.ai — display only, it changes no status, score or
+  // verdict. Without a configured provider the deterministic text stands.
+  app.post(
+    "/api/v1/findings/:id/explain",
+    {
+      preHandler: [app.authenticate, app.requireRole("owner", "admin", "security_manager", "developer")],
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const owned = await findOwnedFinding(id, req.principal.organizationId);
+      if (!owned) return reply.code(404).send({ error: "not_found" });
+      const row = await prisma.finding.findUniqueOrThrow({ where: { id } });
+      const details = (row.details ?? {}) as Partial<FindingDetails> & { cwe?: string; owasp?: string };
+      if (details.ai) return { ai: details.ai, cached: true };
+
+      const config = opts.config;
+      const provider = config ? selectProvider(config) : null;
+      if (!config || !provider) return { ai: null, reason: "not_configured" };
+      const finding: FindingResult = {
+        type: row.type,
+        severity: row.severity,
+        title: row.title,
+        description: row.description,
+        ...(row.filePath ? { filePath: row.filePath } : {}),
+        ...(row.line ? { line: row.line } : {}),
+        ...(row.ruleId ? { ruleId: row.ruleId } : {}),
+        ...(row.remediation ? { remediation: row.remediation } : {}),
+        ...(details.cwe ? { cwe: details.cwe } : {}),
+        ...(details.owasp ? { owasp: details.owasp } : {}),
+        details: { scenario: "", conditions: [], reproduction: "", ...details },
+      };
+      const ai = await explainWithAi(config, finding, { provider, log: req.log });
+      if (!ai) return { ai: null, reason: "unavailable" };
+      await prisma.finding.update({ where: { id }, data: { details: { ...details, ai } as unknown as Prisma.InputJsonValue } });
+      await recordAudit({
+        organizationId: req.principal.organizationId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: "finding.ai_explained",
+        resourceType: "finding",
+        resourceId: id,
+        metadata: { provider: ai.provider, model: ai.model },
+      });
+      return { ai, cached: false };
     },
   );
 }

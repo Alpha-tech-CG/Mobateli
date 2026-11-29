@@ -40,9 +40,23 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
+    /** Human-readable French explanation sent by the API, when it has one. */
+    public detail?: string,
+    /** The JSON error body, for callers that need more than the code (CAPTCHA site key…). */
+    public body: Record<string, unknown> | null = null,
   ) {
     super(code);
   }
+}
+
+/**
+ * The API's French message when a plan limit is hit (402 plan_limit_reached),
+ * else null — pages fall back to their own error text.
+ */
+export function planLimitText(err: unknown): string | null {
+  return err instanceof ApiError && err.code === "plan_limit_reached"
+    ? (err.detail ?? "Limite de votre plan atteinte : passez à un plan supérieur depuis Paramètres → Facturation.")
+    : null;
 }
 
 /** Downloads the response as a file (POST with a body, or GET when body is null). */
@@ -86,9 +100,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     let code = `http_${res.status}`;
+    let detail: string | undefined;
+    let errorBody: Record<string, unknown> | null = null;
     try {
-      const body = (await res.json()) as { error?: string };
+      const body = (await res.json()) as { error?: string; message?: string };
+      errorBody = body as Record<string, unknown>;
       if (body.error) code = body.error;
+      if (typeof body.message === "string") detail = body.message;
     } catch {
       /* non-JSON error */
     }
@@ -100,7 +118,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       clearToken();
       window.location.assign("/login");
     }
-    throw new ApiError(res.status, code);
+    throw new ApiError(res.status, code, detail, errorBody);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

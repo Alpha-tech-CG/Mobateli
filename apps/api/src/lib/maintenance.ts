@@ -6,7 +6,9 @@ import { ensureOrgAssets, syncBackupJob } from "./assets.js";
 import { purgeOrphanPullRequestScopes, refreshThreatIntel } from "./vuln-hub.js";
 import { sendDueSummaries, takeSnapshot } from "./metrics.js";
 import { runDetection } from "./detection-runner.js";
+import { pullAllConnections } from "./idp-logs.js";
 import { remindExpiringExceptions } from "./exceptions.js";
+import { auditRotation, platformOrganizationId, rotateEncryptedColumns } from "./key-rotation.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -25,6 +27,8 @@ export interface MaintenanceSummary {
   alerts: { missingBackups: number; silentAgents: number; expiringExceptions: number; overdueVulnerabilities: number };
   hub: { newAssets: number; backupsRechecked: number; cves: number; rescored: number };
   executive: { snapshots: number; summariesSent: number; eventsPurged: number };
+  keys: { rotated: number; failed: number; done: boolean };
+  idpLogs: { connections: number; stored: number; errors: number };
 }
 
 /**
@@ -118,6 +122,9 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
     .deleteMany({ where: { eventTime: { lt: before(Math.min(90, config.RETENTION_DAYS)) } } })
     .then((r) => r.count)
     .catch(() => 0);
+  // Identity-provider logs (Okta, Entra ID) first, so detection sees them.
+  // Each pull runs its own detection sweep; a failing tenant never stops the rest.
+  const idpLogs = await pullAllConnections(config.ENCRYPTION_KEY).catch(() => ({ connections: 0, stored: 0, errors: 0 }));
   let snapshots = 0;
   for (const org of orgs) {
     await runDetection(org.id, config.ENCRYPTION_KEY, now).catch(() => undefined);
@@ -135,7 +142,8 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
   // SLA: one alert per organization for vulnerabilities that just went overdue.
   let overdueVulnerabilities = 0;
   const overdue = await prisma.vulnerability.findMany({
-    where: { status: { in: ["open", "in_progress"] }, dueAt: { lt: now }, slaAlertedAt: null },
+    // Too weakly proven entries wait for a person before they page anyone.
+    where: { status: { in: ["open", "in_progress"] }, dueAt: { lt: now }, slaAlertedAt: null, assurance: { in: ["verified", "likely"] } },
     select: { id: true, organizationId: true, title: true, severity: true, priorityScore: true },
     orderBy: { priorityScore: "desc" },
   });
@@ -165,8 +173,23 @@ export async function runMaintenance(config: AppConfig, now = new Date()): Promi
   // Exceptions about to lapse: their owners renew them or let the alerts back.
   const expiring = await remindExpiringExceptions(config.ENCRYPTION_KEY, now);
 
+  // Key rotation (cahier §10.3): after a key change, secrets still under an
+  // older key are re-encrypted a little every day until none is left. A no-op
+  // (nothing audited) once everything is under the current key.
+  const keys = await rotateEncryptedColumns(config.ENCRYPTION_KEY, { timeBudgetMs: 15_000 })
+    .then(async (report) => {
+      if (report.totals.rotated > 0 || report.totals.failed > 0) {
+        const orgId = await platformOrganizationId(config);
+        if (orgId) await auditRotation(report, orgId, { type: "system" });
+      }
+      return { rotated: report.totals.rotated, failed: report.totals.failed, done: report.done };
+    })
+    .catch(() => ({ rotated: 0, failed: 0, done: false }));
+
   return {
+    keys,
     executive: { snapshots, summariesSent, eventsPurged },
+    idpLogs,
     hub: { newAssets, backupsRechecked: allJobs.length, cves: intel.cves, rescored: intel.rescored },
     purged: {
       pullRequests: pullRequests.count,

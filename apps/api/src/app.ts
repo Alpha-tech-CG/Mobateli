@@ -13,6 +13,7 @@ import { findingRoutes } from "./routes/findings.js";
 import { governanceRoutes } from "./routes/governance.js";
 import { pullRequestRoutes } from "./routes/pull-requests.js";
 import { integrationRoutes } from "./routes/integrations.js";
+import { scmIntegrationRoutes } from "./routes/scm-integrations.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { auditRoutes } from "./routes/audit.js";
 import { agentGuardRoutes } from "./routes/agent-guard.js";
@@ -33,14 +34,38 @@ import { assetRoutes } from "./routes/assets.js";
 import { vulnerabilityRoutes } from "./routes/vulnerabilities.js";
 import { apiKeyRoutes } from "./routes/api-keys.js";
 import { scanTargetRoutes } from "./routes/scan-targets.js";
+import { scannerRunRoutes } from "./routes/scanner-runs.js";
 import { oidcRoutes } from "./routes/oidc.js";
 import { detectionRoutes } from "./routes/detection.js";
+import { idpLogRoutes } from "./routes/idp-logs.js";
 import { complianceRoutes } from "./routes/compliance.js";
+import { cloudRoutes } from "./routes/cloud.js";
 import { executiveRoutes } from "./routes/executive.js";
+import { billingRoutes, stripeWebhookRoutes } from "./routes/billing.js";
+import { Billing, type BillingStripeClient } from "./lib/billing/billing.js";
 import { getRedis } from "./lib/redis.js";
-import { createJobs } from "./lib/jobs.js";
+import { configureKeyring } from "./lib/crypto.js";
+import { keyRotationRoutes } from "./routes/key-rotation.js";
+import { createJobs, inlineAnalysesRunning } from "./lib/jobs.js";
+import telemetryPlugin from "./lib/telemetry/fastify.js";
+import { captureError } from "./lib/telemetry/index.js";
+import { getPrAnalysisQueue } from "./queues/pr-analysis.js";
 
-export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
+declare module "fastify" {
+  interface FastifyInstance {
+    /** SaaS plans and limits (cahier §9.5); disabled when self-hosted. */
+    billing: Billing;
+  }
+}
+
+export interface BuildOptions {
+  /** Tests inject a mocked Stripe client — never a network call. */
+  stripeClient?: BillingStripeClient;
+}
+
+export async function buildApp(config: AppConfig, opts: BuildOptions = {}): Promise<FastifyInstance> {
+  // Fails the boot when KMS is configured but its SDK/client cannot be set up.
+  await configureKeyring(config);
   const app = Fastify({
     // On Vercel the client IP comes from x-forwarded-for, set by Vercel's
     // edge; without this every request would share the proxy's IP and the
@@ -55,6 +80,17 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
         ? { transport: { target: "pino-pretty" } }
         : {}),
     },
+  });
+
+  // Traces and metrics, each only when configured (cahier §13.1). First, so
+  // every later hook and route runs inside the request span.
+  const redis = getRedis(config.REDIS_URL);
+  await app.register(telemetryPlugin, {
+    metricsToken: config.METRICS_TOKEN,
+    queueDepth:
+      config.ANALYSIS_MODE === "queue"
+        ? () => getPrAnalysisQueue(redis).getJobCounts("waiting", "active", "delayed", "failed")
+        : async () => ({ active: inlineAnalysesRunning() }),
   });
 
   // Security headers: CSP, HSTS, X-Frame-Options… (cahier §13.4).
@@ -81,7 +117,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   });
 
   // Uniform validation errors — surface which field failed, never the value.
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) {
       return reply.code(400).send({
         error: "validation_error",
@@ -100,10 +136,25 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
       return reply.code(statusCode).send({ error: "bad_request" });
     }
     reply.log.error(err);
+    captureError(err, { area: "http", tags: { method: req.method, route: req.routeOptions.url } });
     return reply.code(500).send({ error: "internal_error" });
   });
 
-  const jobs = createJobs(config, getRedis(config.REDIS_URL), app.log);
+  app.decorate(
+    "billing",
+    new Billing({
+      secretKey: config.STRIPE_SECRET_KEY,
+      webhookSecret: config.STRIPE_WEBHOOK_SECRET,
+      prices: {
+        ...(config.STRIPE_PRICE_STARTUP ? { startup: config.STRIPE_PRICE_STARTUP } : {}),
+        ...(config.STRIPE_PRICE_BUSINESS ? { business: config.STRIPE_PRICE_BUSINESS } : {}),
+      },
+      webOrigin: config.WEB_ORIGIN,
+      client: opts.stripeClient,
+    }),
+  );
+
+  const jobs = createJobs(config, redis, app.log);
 
   await app.register(healthRoutes);
   await app.register(async (instance) => {
@@ -116,14 +167,18 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   });
   await app.register(async (instance) => {
     await integrationRoutes(instance, config);
+    await scmIntegrationRoutes(instance, config);
   });
-  await app.register(findingRoutes);
+  await app.register(findingRoutes, { config });
   await app.register(assetRoutes);
   await app.register(apiKeyRoutes);
   await app.register(async (instance) => scanTargetRoutes(instance, config));
+  await app.register(async (instance) => scannerRunRoutes(instance, config));
   await app.register(complianceRoutes);
+  await app.register(async (instance) => cloudRoutes(instance, config));
   await app.register(async (instance) => {
     await detectionRoutes(instance, config);
+    await idpLogRoutes(instance, config);
   });
   await app.register(async (instance) => {
     await executiveRoutes(instance, config);
@@ -143,6 +198,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   });
   await app.register(async (instance) => {
     await platformRoutes(instance, config);
+    await keyRotationRoutes(instance, config);
   });
   await app.register(async (instance) => {
     await cronRoutes(instance, config);
@@ -172,6 +228,9 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(async (instance) => {
     await oidcRoutes(instance, config);
   });
+  await app.register(billingRoutes);
+  // Own scope: Stripe signs the exact bytes, so this route keeps a raw body.
+  await app.register(stripeWebhookRoutes);
   // Encapsulated scope: the raw-body parser applies to webhooks only.
   await app.register(async (instance) => {
     await webhookRoutes(instance, config, jobs);

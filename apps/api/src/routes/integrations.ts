@@ -10,7 +10,7 @@ import {
 } from "@codegate/shared";
 import { gitlabApi } from "../lib/gitlab.js";
 import { TargetRejected, assertPublicOrigin } from "../lib/bruteforce-runner.js";
-import { encrypt, decrypt } from "../lib/crypto.js";
+import { openSecret, sealSecret } from "../lib/crypto.js";
 import { recordAudit } from "../lib/audit.js";
 import { sendSlackAlert } from "../lib/slack.js";
 import type { AppConfig } from "../config.js";
@@ -42,7 +42,7 @@ export async function integrationRoutes(app: FastifyInstance, config: AppConfig)
     },
     async (req, reply) => {
       const body = connectLinearSchema.parse(req.body);
-      const apiKeyEncrypted = encrypt(body.apiKey, config.ENCRYPTION_KEY);
+      const apiKeyEncrypted = await sealSecret(body.apiKey, config.ENCRYPTION_KEY);
 
       await prisma.linearConnection.upsert({
         where: { organizationId: req.principal.organizationId },
@@ -103,7 +103,7 @@ export async function integrationRoutes(app: FastifyInstance, config: AppConfig)
       const secret = randomBytes(32).toString("hex");
       await prisma.linearConnection.update({
         where: { id: conn.id },
-        data: { webhookSecretEncrypted: encrypt(secret, config.ENCRYPTION_KEY) },
+        data: { webhookSecretEncrypted: await sealSecret(secret, config.ENCRYPTION_KEY) },
       });
       await recordAudit({
         organizationId: req.principal.organizationId,
@@ -145,9 +145,9 @@ export async function integrationRoutes(app: FastifyInstance, config: AppConfig)
         where: { organizationId: req.principal.organizationId },
         create: {
           organizationId: req.principal.organizationId,
-          webhookUrlEncrypted: encrypt(body.webhookUrl, config.ENCRYPTION_KEY),
+          webhookUrlEncrypted: await sealSecret(body.webhookUrl, config.ENCRYPTION_KEY),
         },
-        update: { webhookUrlEncrypted: encrypt(body.webhookUrl, config.ENCRYPTION_KEY) },
+        update: { webhookUrlEncrypted: await sealSecret(body.webhookUrl, config.ENCRYPTION_KEY) },
       });
       await recordAudit({
         organizationId: req.principal.organizationId,
@@ -170,7 +170,7 @@ export async function integrationRoutes(app: FastifyInstance, config: AppConfig)
       });
       if (!conn) return reply.code(404).send({ error: "not_connected" });
       try {
-        await sendSlackAlert(decrypt(conn.webhookUrlEncrypted, config.ENCRYPTION_KEY), {
+        await sendSlackAlert(await openSecret(conn.webhookUrlEncrypted, config.ENCRYPTION_KEY), {
           title: "Test d'alerte CodeGate",
           severity: "info",
           repository: "—",
@@ -287,7 +287,7 @@ export async function integrationRoutes(app: FastifyInstance, config: AppConfig)
       }
       await prisma.gitlabConnection.update({
         where: { id: conn.id },
-        data: { baseUrl, apiTokenEncrypted: encrypt(body.accessToken, config.ENCRYPTION_KEY) },
+        data: { baseUrl, apiTokenEncrypted: await sealSecret(body.accessToken, config.ENCRYPTION_KEY) },
       });
       await recordAudit({
         organizationId: req.principal.organizationId,
@@ -327,7 +327,7 @@ export async function integrationRoutes(app: FastifyInstance, config: AppConfig)
     },
     async (req, reply) => {
       const body = connectJiraSchema.parse(req.body);
-      const apiTokenEncrypted = encrypt(body.apiToken, config.ENCRYPTION_KEY);
+      const apiTokenEncrypted = await sealSecret(body.apiToken, config.ENCRYPTION_KEY);
       await prisma.jiraConnection.upsert({
         where: { organizationId: req.principal.organizationId },
         create: {

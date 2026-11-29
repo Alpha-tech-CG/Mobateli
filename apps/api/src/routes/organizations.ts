@@ -50,7 +50,7 @@ export async function organizationRoutes(app: FastifyInstance, config: AppConfig
         repositories: repositories.map(({ installationId, scans, ...r }) => ({
           ...r,
           // A GitHub repo is scannable only while the App is installed on it.
-          scannable: r.provider !== "github" || installationId !== null,
+          scannable: r.provider === "gitlab" || (r.provider === "github" && installationId !== null),
           lastScan: scans[0] ?? null,
         })),
       };
@@ -124,6 +124,7 @@ export async function organizationRoutes(app: FastifyInstance, config: AppConfig
       if (existing) {
         return reply.code(409).send({ error: "email_taken" });
       }
+      if (await app.billing.refuseIfOverLimit(reply, req.principal.organizationId, "members")) return;
 
       const tempPassword = randomBytes(24).toString("base64url");
       const user = await prisma.user.create({
@@ -191,6 +192,9 @@ export async function organizationRoutes(app: FastifyInstance, config: AppConfig
         const owners = await prisma.user.count({ where: { organizationId, role: "owner", active: true } });
         if (owners <= 1) return reply.code(409).send({ error: "last_owner" });
       }
+
+      // Reactivation takes a seat back.
+      if (body.active === true && !member.active && (await app.billing.refuseIfOverLimit(reply, organizationId, "members"))) return;
 
       const updated = await prisma.user.update({
         where: { id },

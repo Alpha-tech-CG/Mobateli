@@ -6,6 +6,8 @@ import type { AppConfig } from "../config.js";
 import { claimDelivery, releaseDelivery } from "./redis.js";
 import { enqueuePrAnalysis, type PrAnalysisJob } from "../queues/pr-analysis.js";
 import { processPrAnalysis } from "../workers/pr-analysis.processor.js";
+import { injectTraceContext } from "./telemetry/tracing.js";
+import { captureError } from "./telemetry/index.js";
 
 /**
  * Background work seen from the request path: webhook idempotence and PR
@@ -24,6 +26,16 @@ export interface Jobs {
 
 const DELIVERY_TTL_MS = 7 * 24 * 3600 * 1000;
 
+/** Inline analyses currently running in this process (queue-depth gauge). */
+let inlineRunning = 0;
+export const inlineAnalysesRunning = () => inlineRunning;
+
+/** Stamp the latency clock and the trace context on a job being dispatched. */
+function stamp(job: PrAnalysisJob): PrAnalysisJob {
+  const trace = injectTraceContext();
+  return { ...job, receivedAt: job.receivedAt ?? Date.now(), ...(trace ? { trace } : {}) };
+}
+
 export function createJobs(
   config: AppConfig,
   connection: Redis,
@@ -33,7 +45,7 @@ export function createJobs(
     return {
       claimDelivery: (id) => claimDelivery(connection, id),
       releaseDelivery: (id) => releaseDelivery(connection, id),
-      dispatchPrAnalysis: (job) => enqueuePrAnalysis(connection, job),
+      dispatchPrAnalysis: (job) => enqueuePrAnalysis(connection, stamp(job)),
     };
   }
 
@@ -59,10 +71,16 @@ export function createJobs(
       await prisma.webhookDelivery.deleteMany({ where: { id } });
     },
     async dispatchPrAnalysis(job) {
+      inlineRunning++;
       waitUntil(
-        processPrAnalysis(config, job).catch((err: unknown) => {
-          log.error({ err, pullRequestId: job.pullRequestId }, "inline pr-analysis failed");
-        }),
+        processPrAnalysis(config, stamp(job))
+          .catch((err: unknown) => {
+            log.error({ err, pullRequestId: job.pullRequestId }, "inline pr-analysis failed");
+            captureError(err, { area: "pr-analysis", tags: { pullRequestId: job.pullRequestId, mode: "inline" } });
+          })
+          .finally(() => {
+            inlineRunning--;
+          }),
       );
     },
   };

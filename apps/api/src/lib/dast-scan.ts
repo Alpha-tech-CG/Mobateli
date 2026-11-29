@@ -9,7 +9,7 @@ import { assertPublicOrigin, TargetRejected } from "./bruteforce-runner.js";
 import { recordAudit } from "./audit.js";
 import { upsertAsset } from "./assets.js";
 import { syncSafely, syncVulnerabilities } from "./vuln-hub.js";
-import { budgetFor, fetchOpenApi, inWindow, readSome, ScanStopped, targetAssetSeed, webVulnItems, type Budget } from "./web-scan.js";
+import { budgetFor, fetchOpenApi, inWindow, readSome, ScanStopped, targetAssetSeed, webVulnItems, type Budget, type OriginGuard } from "./web-scan.js";
 
 /**
  * Active DAST, light mode (extension plateforme §4.3 phase D) and ZAP report
@@ -23,7 +23,7 @@ export const DAST_USER_AGENT = "CodeGate-WebShield/1.0 (light active check, GET 
 const TIMEOUT_MS = 8_000;
 const MAX_BODY = 200_000;
 
-async function probe(origin: URL, point: InjectionPoint, value: string, budget: Budget): Promise<ProbeAnswer | null> {
+export async function probe(origin: URL, point: InjectionPoint, value: string, budget: Budget): Promise<ProbeAnswer | null> {
   const url = new URL(point.path, origin);
   if (url.origin !== origin.origin) return null;
   url.searchParams.set(point.param, value);
@@ -44,8 +44,13 @@ async function probe(origin: URL, point: InjectionPoint, value: string, budget: 
 }
 
 /** Probe every injection point. Returns the findings (one per point and kind). */
-export async function collectDast(originText: string, openapi: string | null, budget: Budget): Promise<{ findings: WebFinding[]; points: number }> {
-  const origin = await assertPublicOrigin(originText);
+export async function collectDast(
+  originText: string,
+  openapi: string | null,
+  budget: Budget,
+  opts: { guard?: OriginGuard } = {},
+): Promise<{ findings: WebFinding[]; points: number }> {
+  const origin = await (opts.guard ?? assertPublicOrigin)(originText);
   let doc = null;
   if (openapi) {
     try {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, ApiError, getSession } from "@/lib/api";
+import { api, ApiError, getSession, planLimitText } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { MemberRow, Role } from "@/lib/types";
@@ -26,7 +26,7 @@ const ERRORS: Record<string, string> = {
   forbidden: "Rôle Owner ou Admin requis.",
 };
 const errorText = (err: unknown) =>
-  err instanceof ApiError ? (ERRORS[err.code] ?? "Action impossible.") : "Action impossible.";
+  planLimitText(err) ?? (err instanceof ApiError ? (ERRORS[err.code] ?? "Action impossible.") : "Action impossible.");
 
 const inputClass =
   "rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring";

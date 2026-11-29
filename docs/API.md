@@ -299,8 +299,15 @@ Règles appliquées aux PR et aux analyses de dépôt (moteur `config`) : Terraf
 
 | Méthode | Route | Rôle | Description |
 |---|---|---|---|
-| POST | `/api/v1/events` | owner/admin/security_manager (ou clé d'API `write`) | `{ format: codegate \| cloudtrail \| ecs, payload }` — 1 000 événements par lot, horodatage dans ±24 h / 30 j, IP validées, clés ressemblant à des secrets masquées dans `raw`, conservation 90 j. La détection tourne après la réponse |
+| POST | `/api/v1/events` | owner/admin/security_manager (ou clé d'API `write`) | `{ format: codegate \| cloudtrail \| ecs \| okta \| entra_signin \| entra_audit, payload }` — 1 000 événements par lot, horodatage dans ±24 h / 30 j, IP validées, clés ressemblant à des secrets masquées dans `raw`, conservation 90 j. La détection tourne après la réponse |
 | GET | `/api/v1/events` | SOC, sécurité, audit | Recherche (`type`, `source`, `ip`, `user`, `hours`, `limit`) |
+| GET | `/api/v1/integrations/idp-logs` | SOC, sécurité, audit | Connecteurs de journaux d'identité (Okta, Entra ID) : réglages non secrets, dernier passage, statut |
+| PUT | `/api/v1/integrations/idp-logs/okta` | owner/admin/security_manager | `{ authMode: "api_token", domain, apiToken }` ou `{ authMode: "oauth", domain, clientId, privateKey, keyId? }` — domaine `*.okta.com` uniquement, secret chiffré |
+| PUT | `/api/v1/integrations/idp-logs/entra` | owner/admin/security_manager | `{ tenantId, clientId, clientSecret }` — secret chiffré |
+| POST | `/api/v1/integrations/idp-logs/:provider/test` | owner/admin/security_manager | Authentifie et lit un événement par journal ; rien n'est stocké. 422 `{ error }` si refus |
+| POST | `/api/v1/integrations/idp-logs/:provider/pull` | owner/admin/security_manager | Synchronisation immédiate (au plus une par minute), puis détection sur la période couverte |
+| PATCH / DELETE | `/api/v1/integrations/idp-logs/:provider` | `{ enabled }` / owner, admin | Pause ou déconnexion (les événements importés restent) |
+| GET/POST | `/api/v1/cron/idp-logs` | `Bearer CRON_SECRET` | Passage périodique de tous les connecteurs actifs (aussi inclus dans la maintenance quotidienne) |
 | GET | `/api/v1/detection-rules` | tous | Règles intégrées (AUTH-001 force brute puis succès T1110, AUTH-002, AUTH-003 pulvérisation, NET-001 balayage de ports T1046, WEB-001 rafale WAF T1190, CLOUD-001 journalisation coupée T1562.008, CLOUD-002 clé d'accès créée, PRIV-001 élévation T1098) et personnalisées |
 | POST | `/api/v1/detection-rules` | owner/admin/security_manager | `{ code (ABC-123), name, severity, mitre[], definition }` — `single`, `threshold`, `distinct`, `sequence` (voir `ruleDefinitionSchema`) |
 | PATCH / DELETE | `/api/v1/detection-rules/:code` | idem | Activer / désactiver (règles intégrées comprises) ; supprimer une règle personnalisée |
@@ -328,7 +335,22 @@ Un contrôle est mesuré par les points ouverts du hub (motifs de règles), par 
 |---|---|---|---|
 | POST | `/api/v1/cloud/prowler-import` | owner/admin/security_manager/devops | `{ report }` — rapport Prowler JSON (OCSF ≥ v4, ou JSON classique v3), 20 Mo. Le compte devient un actif, chaque ressource en échec un actif enfant, chaque contrôle en échec une vulnérabilité (origine `cloud`, famille `cloud.<iam\|mfa\|network\|storage\|encryption\|access\|config>.<check>`). L'import remplace l'état précédent du compte |
 
-Les identifiants cloud restent chez le client (Prowler tourne de son côté) ; les connecteurs directs AWS / Azure / GCP sont reportés.
+Avec l'import Prowler, les identifiants cloud restent chez le client. Les connecteurs directs ci-dessous sont l'alternative en lecture seule.
+
+### Connecteurs cloud directs et dérive IaC (phase C / D)
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/cloud/connections` | tous | Connexions de l'organisation (jamais de secret ; pour AWS, la relation d'approbation à créer avec l'external id) |
+| POST | `/api/v1/cloud/connections` | owner/admin/security_manager/devops | AWS `{ provider, name, accountId, roleArn, regions[≤6] }` (external id généré) · Azure `{ subscriptionId, tenantId, clientId, clientSecret }` (rôle Reader) · GCP `{ projectId, serviceAccountKey }` (rôle Viewer). Secrets chiffrés AES-256-GCM. 409 si le compte est déjà connecté |
+| PATCH | `/api/v1/cloud/connections/:id` | idem | `{ name?, repositoryIds?, regions?, clientSecret?, serviceAccountKey? }` — dépôts liés pour la dérive, rotation du secret |
+| DELETE | `/api/v1/cloud/connections/:id` | idem | Supprime la connexion (les actifs et constats importés restent) |
+| POST | `/api/v1/cloud/connections/:id/test` | idem | Vérifie les identifiants (AWS : AssumeRole + GetCallerIdentity sur le bon compte) ; `{ ok, identity }` ou `{ ok: false, code, message }` |
+| POST | `/api/v1/cloud/connections/:id/sync` | idem | Inventaire en lecture seule (machines, stockages, bases, groupes de sécurité / NSG / pare-feu, utilisateurs IAM AWS) : chaque ressource devient un actif `cloud_resource`, chaque défaut une vulnérabilité d'origine `cloud` (`cloud.storage.bucket_public`, `cloud.network.admin_port_open`, `cloud.mfa.user_without_mfa`, `cloud.iam.access_key_old`…). Appels paginés, espacés (~20/s), plafonnés (1 500 appels, 2 000 ressources) ; un inventaire partiel ne clôt aucun constat |
+| GET | `/api/v1/cloud/connections/:id/inventory` | tous | Dernier inventaire normalisé (attributs de sécurité uniquement) |
+| GET | `/api/v1/cloud/connections/:id/drift` | tous | Par dépôt lié (dernière analyse terminée) : ressources Terraform `missing`, `changed` (public, chiffrement, versionnement, ports ouverts à Internet, avec fichier et ligne), `unresolved` (nom calculé) ; et `extra` (dans le compte, dans aucun dépôt) |
+
+AWS : la session assumée est restreinte par une politique de session listant les seules actions de lecture utilisées ; le principal CodeGate est `CLOUD_AWS_PRINCIPAL_ARN` (identifiants de la chaîne AWS standard). L'analyse d'un dépôt enregistre désormais les ressources Terraform déclarées (adresse, fichier, ligne, attributs de sécurité littéraux — pas de code).
 
 ## Direction, exports, synthèse e-mail, périmètres (extension plateforme §4.9, §8.1)
 
@@ -354,6 +376,18 @@ Les identifiants cloud restent chez le client (Prowler tourne de son côté) ; l
 **Détection comportementale** : deux nouveaux types de règle, `novelty` (`field`, `baselineDays` ≤ 30, `minBaseline`, `groupBy` obligatoire — une valeur jamais vue pour ce groupe pendant la référence) et `spike` (`baselineDays`, `factor`, `minCount` — un volume très au-dessus de la moyenne du groupe par fenêtre). Règles intégrées BEHAV-001 (adresse inhabituelle pour un compte, T1078), BEHAV-002 (hôte jamais utilisé par un compte, T1021), BEHAV-003 (pic d'échecs d'authentification, T1110). Un compte sans historique n'est jamais signalé comme inhabituel.
 
 **Approbations** : la décision renvoie `executed` pour les types qui agissent (`active_scan_started:<id>`, `fix_pr_opened`, ou le motif d'échec).
+
+## Scanners tiers en worker isolé (ZAP, Prowler, Checkov / KICS)
+
+Exécutés par le processus worker dans un conteneur jetable : image épinglée par digest (`GET …/capabilities`), utilisateur non root, aucune capacité Linux, `no-new-privileges`, système de fichiers en lecture seule (tmpfs `noexec`), quotas CPU / mémoire / processus / durée (conteneur tué au-delà), environnement reconstruit (aucun secret de la plateforme), `--pull never`. Réseau : aucun pour Checkov / KICS ; ZAP sans résolveur DNS, seul le nom de la cible résout vers l'adresse vérifiée publique ; Prowler en sortie seule. Activé par `SCANNER_WORKER=docker` (mode `queue`) ; ailleurs (Vercel, `inline`) chaque demande est enregistrée `skipped` / `no_docker_worker`.
+
+| Méthode | Route | Rôle | Description |
+|---|---|---|---|
+| GET | `/api/v1/scanner-runs/capabilities` | tous | `{ available, reason, iacTool, images }` |
+| POST | `/api/v1/scanner-runs` | owner/admin/security_manager/devops | `{ tool: "zap", scanTargetId, mode: "baseline" | "active" }` (cible vérifiée ; `active` hors staging / development ⇒ demande d'approbation `active_scan`, la décision lance l'exécution) · `{ tool: "checkov" | "kics", repositoryId }` · `{ tool: "prowler", provider: "aws" | "azure" | "gcp" }` (sans connecteur cloud : `skipped` / `no_cloud_connector`). `202 { id, status, reason }` |
+| GET | `/api/v1/scanner-runs` · `/api/v1/scanner-runs/:id` | tous | Statut (`queued`, `running`, `done`, `skipped`, `failed`), motif, image, résumé chiffré — jamais la sortie brute |
+
+Résultats : ZAP → même import que `zap-import` (portée `zap:<cible>`) ; Prowler → même import que le rapport cloud ; Checkov / KICS → constats corroborant une règle IaC CodeGate (même fichier, même règle : pas de doublon, confiance relevée) ou nouveaux constats dans la portée `iac_tool:<dépôt>`. Après une analyse de dépôt contenant de l'IaC, une exécution `SCANNER_IAC_TOOL` est lancée automatiquement quand le worker est disponible.
 
 ## Webhooks
 

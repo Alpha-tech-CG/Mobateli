@@ -3,11 +3,18 @@
 
 Collects security-relevant facts about this server and sends them to CodeGate:
 listening ports, a few sshd settings, firewall / Fail2ban / CrowdSec status,
-Docker container settings and pending security updates.
+Docker container settings, pending security updates and the installed
+versions of service packages (read from the dpkg / apk / rpm database, on the
+host and inside running containers — never from network banners).
 
 It never modifies the system, never sends file contents, environment
-variable values, secrets or logs, and never scans other hosts: TLS and HTTP
+variable values or secrets, and never scans other hosts: TLS and HTTP
 probes target 127.0.0.1 only, with the hostnames configured on this server.
+Logs are read only with --collect-logs (opt-in): sshd / sudo lines of
+auth.log (or journald) and Fail2ban bans become events — type, time, address,
+account — never raw lines; unknown account names are hashed and sudo command
+lines reduced to the program name. Each run resumes at the saved offset
+(--state-file) and sends at most a capped number of events.
 Run it with --dry-run to see exactly what would be sent.
 
 Usage:
@@ -18,6 +25,8 @@ Usage:
   python3 codegate-agent.py --token-file ... --scheduled
   # least privilege: a dedicated user + the sudoers rules shown by CodeGate
   python3 codegate-agent.py --token-file ... --sudo
+  # opt-in: authentication events (sshd, sudo) and Fail2ban bans
+  python3 codegate-agent.py --token-file ... --collect-logs
 
 Which probes need root (P2-6): `sshd -T` (effective SSH settings), `ufw` /
 `nft` / `iptables` (firewall rules) and the Docker CLI (equivalent to root
@@ -42,7 +51,7 @@ import urllib.error
 import urllib.request
 import warnings
 
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 DEFAULT_URL = "https://codegate-api.vercel.app"
 
 # Commands that need root; with --sudo they run through `sudo -n` (P2-6).
@@ -339,7 +348,8 @@ def _env_files(raw):
     return files[:100]
 
 
-def docker():
+def docker(sink=None):
+    """Container facts; the raw `docker inspect` goes to sink for the package inventory."""
     ids = run(["docker", "ps", "-q"])
     if ids is None:
         return None
@@ -350,6 +360,8 @@ def docker():
     if raw is None:
         return None
     raw = json.loads(raw)
+    if sink is not None:
+        sink.extend(raw)
     proxy = next((c for c in raw if "traefik" in ((c.get("Config") or {}).get("Image") or "")), None)
     file_users = _file_provider_users_files(proxy)
     containers = []
@@ -658,9 +670,446 @@ def host_accounts():
     return {"uid0Accounts": uid0[:50], "passwordlessSudo": sorted(nopasswd)[:50] if readable else None}
 
 
+# ── Installed versions of exposed services (Phase B) ──
+# Read from the package manager's own database, never from a network banner:
+# a banner can be faked or hidden, and distributions backport fixes without
+# changing the upstream version it shows. The distribution version string is
+# what its security advisories (OSV Debian / Ubuntu / Alpine) are written for.
+
+SERVICE_PACKAGE = re.compile(
+    r"^(openssh-server|openssh|nginx(-\w+)?|apache2(-bin)?|httpd|lighttpd|caddy|haproxy|traefik|"
+    r"postgresql(-\d+(\.\d+)?)?|postgresql\d*-server|mysql-server(-core)?(-[\d.]+)?|mysql-community-server|"
+    r"mariadb-server(-core)?(-[\d.]+)?|mariadb|redis(-server)?|valkey(-server)?|memcached|mongodb(-org)?-server|"
+    r"docker-ce|docker\.io|docker-engine|moby-engine|containerd(\.io)?|runc|exim4(-daemon-\w+)?|postfix|dovecot-core|"
+    r"bind9|vsftpd|proftpd(-basic|-core)?|pure-ftpd|samba|openvpn|squid|php[\d.]*-fpm|"
+    r"openssl|libssl\d+[\w.]*|sudo|rabbitmq-server|elasticsearch|grafana|prometheus|gitlab-ce|jenkins)$"
+)
+MAX_PACKAGES_PER_SCOPE = 200
+MAX_CONTAINER_SCOPES = 50
+
+
+def _os_release(root="/"):
+    """ID and VERSION_ID of a filesystem root (the host or a container)."""
+    facts = {}
+    for rel in ("etc/os-release", "usr/lib/os-release"):
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    k, _, v = line.strip().partition("=")
+                    if k in ("ID", "VERSION_ID"):
+                        facts[k] = v.strip().strip('"')[:40]
+            break
+        except OSError:
+            continue
+    if "ID" not in facts:
+        return None
+    return {"id": facts["ID"].lower(), "versionId": facts.get("VERSION_ID")}
+
+
+def parse_dpkg_status(text):
+    """Installed packages from /var/lib/dpkg/status: name, source, version."""
+    items = []
+    for stanza in text.split("\n\n"):
+        fields = {}
+        for line in stanza.splitlines():
+            if not line or line[0] in " \t":
+                continue
+            k, _, v = line.partition(":")
+            fields[k] = v.strip()
+        name, version = fields.get("Package"), fields.get("Version")
+        if not name or not version or not fields.get("Status", "").endswith(" installed"):
+            continue
+        # "Source: openssl (3.0.11-1~deb12u2)": advisories are per source
+        # package, at the source version when it differs (binNMU).
+        m = re.match(r"^(\S+)(?:\s+\(([^)]+)\))?", fields.get("Source", ""))
+        items.append({
+            "name": name[:100],
+            "source": (m.group(1) if m else name)[:100],
+            "version": ((m.group(2) if m and m.group(2) else None) or version)[:100],
+        })
+    return items
+
+
+def parse_apk_installed(text):
+    """Installed packages from /lib/apk/db/installed (P: name, V: version, o: origin)."""
+    items = []
+    for stanza in text.split("\n\n"):
+        fields = {}
+        for line in stanza.splitlines():
+            if len(line) > 2 and line[1] == ":":
+                fields.setdefault(line[0], line[2:].strip())
+        if fields.get("P") and fields.get("V"):
+            items.append({"name": fields["P"][:100], "source": (fields.get("o") or fields["P"])[:100],
+                          "version": fields["V"][:100]})
+    return items
+
+
+RPM_QUERY = "%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{SOURCERPM}\\n"
+
+
+def parse_rpm_query(text):
+    """Output of `rpm -qa --qf RPM_QUERY`."""
+    items = []
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2 or not parts[0]:
+            continue
+        version = parts[1][2:] if parts[1].startswith("0:") else parts[1]
+        srpm = parts[2] if len(parts) > 2 else ""
+        m = re.match(r"^(.+)-[^-]+-[^-]+\.src\.rpm$", srpm)
+        items.append({"name": parts[0][:100], "source": (m.group(1) if m else parts[0])[:100],
+                      "version": version[:100]})
+    return items
+
+
+def _read(path, limit=50_000_000):
+    try:
+        if os.path.getsize(path) > limit:
+            return None
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def installed_packages(root="/"):
+    """Service packages installed under a root: (manager, items) or None."""
+    manager, items = None, None
+    text = _read(os.path.join(root, "var/lib/dpkg/status"))
+    if text is not None:
+        manager, items = "dpkg", parse_dpkg_status(text)
+    else:
+        text = _read(os.path.join(root, "lib/apk/db/installed"))
+        if text is not None:
+            manager, items = "apk", parse_apk_installed(text)
+        elif root == "/":
+            # The rpm database is binary: ask rpm itself (host only).
+            out = run(["rpm", "-qa", "--qf", RPM_QUERY], timeout=60)
+            if out is not None:
+                manager, items = "rpm", parse_rpm_query(out)
+    if manager is None:
+        return None
+    wanted = sorted((i for i in items if SERVICE_PACKAGE.match(i["name"])), key=lambda i: i["name"])
+    return manager, wanted[:MAX_PACKAGES_PER_SCOPE]
+
+
+def package_inventory(raw_containers=None):
+    """Host packages, and those of each running container — read on the host
+    through the container's overlay2 merged directory, never by exec inside it."""
+    host = installed_packages("/")
+    result = {
+        "host": {"distro": _os_release("/"), "manager": host[0], "items": host[1]} if host else None,
+        "containers": [],
+    }
+    for c in (raw_containers or [])[:MAX_CONTAINER_SCOPES]:
+        merged = ((c.get("GraphDriver") or {}).get("Data") or {}).get("MergedDir")
+        if not merged or not os.path.isdir(merged):
+            continue
+        found = installed_packages(merged)
+        if not found:
+            continue
+        result["containers"].append({
+            "container": (c.get("Name") or "").lstrip("/")[:255],
+            "image": ((c.get("Config") or {}).get("Image") or "")[:500],
+            "distro": _os_release(merged),
+            "manager": found[0],
+            "items": found[1],
+        })
+    return result
+
+
+# ── Authentication events (Phase C, opt-in with --collect-logs) ──
+# Only parsed facts leave the server — event type, time, source address,
+# account — never the raw line. A password typed in the login field shows up
+# as an "invalid user" name, so names of accounts that do not exist are
+# replaced by a short hash (repeated attempts still group together), and sudo
+# command lines (which may carry secrets) are reduced to the program name.
+
+AUTH_LOGS = ("/var/log/auth.log", "/var/log/secure")
+FAIL2BAN_LOG = "/var/log/fail2ban.log"
+STATE_FILE = "/var/lib/codegate/agent-state.json"
+MAX_EVENTS_PER_RUN = 2000
+MAX_BYTES_PER_RUN = 8_000_000
+FIRST_RUN_BYTES = 1_000_000
+EVENT_BATCH = 500
+
+MONTHS = {m: i + 1 for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"))}
+SYSLOG_LINE = re.compile(
+    r"^(?:(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)|"
+    r"(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2}))\s+"
+    r"(?P<host>\S+)\s+(?P<prog>[\w.-]+)(?:\[(?P<pid>\d+)\])?:\s+(?P<msg>.*)$"
+)
+IP = r"(?P<ip>[0-9a-fA-F:.]+)"
+SSH_FAILED = re.compile(r"^Failed (?P<method>\S+) for (?P<invalid>invalid user )?(?P<user>.*?) from " + IP + r" port \d+")
+SSH_INVALID = re.compile(r"^Invalid user (?P<user>.*?) from " + IP + r"(?: port \d+)?\s*$")
+SSH_ACCEPTED = re.compile(r"^Accepted (?P<method>\S+) for (?P<user>\S+) from " + IP + r" port \d+")
+SUDO_LINE = re.compile(r"^\s*(?P<user>\S+) : (?P<what>.*?)PWD=.*? ; USER=(?P<target>\S+) ;.*?COMMAND=(?P<cmd>\S+)")
+FAIL2BAN_LINE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d+\s+fail2ban\.actions\s*\[\d+\]:\s+\w+\s+"
+    r"\[(?P<jail>[^\]]+)\]\s+(?P<action>Ban|Unban)\s+" + IP
+)
+
+
+def mask_user(name):
+    """An account name that does not exist may be a mistyped password: hash it."""
+    import hashlib
+    return "inconnu:" + hashlib.sha256(name.encode("utf-8", "ignore")).hexdigest()[:10]
+
+
+def _iso_local(stamp):
+    """ISO 8601 with the host's UTC offset (the API refuses ambiguous times)."""
+    off = time.strftime("%z", time.localtime(stamp))
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(stamp)) + off[:3] + ":" + off[3:]
+
+
+def _syslog_time(m, now):
+    """Timestamp of a syslog line. Classic lines have no year: the current
+    one, or the previous one for a December line read in January."""
+    iso = m.group("iso")
+    if iso:
+        if re.search(r"[+-]\d{4}$", iso):
+            return iso[:-2] + ":" + iso[-2:]
+        if re.search(r"(Z|[+-]\d{2}:\d{2})$", iso):
+            return iso
+        return _iso_local(time.mktime(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S")))
+    month = MONTHS.get(m.group("mon"))
+    if not month:
+        return None
+    year = time.localtime(now).tm_year
+    hh, mi, ss = (int(x) for x in m.group("time").split(":"))
+    stamp = time.mktime((year, month, int(m.group("day")), hh, mi, ss, 0, 0, -1))
+    if stamp - now > 86400:
+        stamp = time.mktime((year - 1, month, int(m.group("day")), hh, mi, ss, 0, 0, -1))
+    return _iso_local(stamp)
+
+
+class AuthParser:
+    """sshd and sudo lines → CodeGate events. "Invalid user x" and the
+    "Failed password for invalid user x" that may follow on the same
+    connection are one attempt: the first is held until the second arrives
+    (or the run ends), so a password guess is never counted twice."""
+
+    def __init__(self, host, now=None):
+        self.host = host
+        self.now = now if now is not None else time.time()
+        self.pending = {}
+        self.events = []
+
+    def _event(self, ts, etype, source, outcome, severity, user, ip=None, message=None):
+        e = {"type": etype, "source": source, "timestamp": ts, "outcome": outcome, "severity": severity,
+             "user": user[:255] if user else None, "host": self.host, "sourceIp": ip,
+             "destinationPort": 22 if source == "sshd" else None, "message": message[:300] if message else None}
+        return {k: v for k, v in e.items() if v is not None}
+
+    def feed(self, line, from_journal=None):
+        """One log line; from_journal=(iso_ts, prog, pid, msg) for a journald entry."""
+        if from_journal:
+            ts, prog, pid, msg = from_journal
+        else:
+            m = SYSLOG_LINE.match(line.rstrip("\n"))
+            if not m:
+                return
+            ts, prog, pid, msg = _syslog_time(m, self.now), m.group("prog"), m.group("pid"), m.group("msg")
+        if not ts:
+            return
+        if prog in ("sshd", "sshd-session"):
+            self._sshd(ts, pid, msg)
+        elif prog == "sudo":
+            self._sudo(ts, msg)
+
+    def _sshd(self, ts, pid, msg):
+        m = SSH_FAILED.match(msg)
+        if m:
+            invalid = bool(m.group("invalid"))
+            if invalid and pid:
+                self.pending.pop(pid, None)
+            user = mask_user(m.group("user")) if invalid else m.group("user")
+            text = f"SSH : échec ({m.group('method')[:40]})" + (" — compte inexistant" if invalid else "")
+            self.events.append(self._event(ts, "authentication_failed", "sshd", "failure", "low", user, m.group("ip"), text))
+            return
+        m = SSH_INVALID.match(msg)
+        if m:
+            event = self._event(ts, "authentication_failed", "sshd", "failure", "low", mask_user(m.group("user")),
+                                m.group("ip"), "SSH : échec — compte inexistant")
+            if not pid:
+                self.events.append(event)
+                return
+            if pid in self.pending:
+                self.events.append(self.pending[pid])
+            self.pending[pid] = event
+            return
+        m = SSH_ACCEPTED.match(msg)
+        if m:
+            self.events.append(self._event(ts, "authentication_success", "sshd", "success", "info", m.group("user"),
+                                           m.group("ip"), f"SSH : connexion ({m.group('method')[:40]})"))
+
+    def _sudo(self, ts, msg):
+        m = SUDO_LINE.match(msg)
+        if not m:
+            return
+        what, target = m.group("what"), m.group("target")[:32]
+        program = os.path.basename(m.group("cmd"))[:60]
+        if "NOT in sudoers" in what or "command not allowed" in what:
+            self.events.append(self._event(ts, "sudo_denied", "sudo", "failure", "medium", m.group("user"),
+                                           message=f"sudo refusé vers {target} ({program})"))
+        elif "incorrect password" in what:
+            self.events.append(self._event(ts, "sudo_auth_failed", "sudo", "failure", "low", m.group("user"),
+                                           message=f"sudo : mot de passe incorrect ({program})"))
+        else:
+            self.events.append(self._event(ts, "sudo_command", "sudo", "success", "info", m.group("user"),
+                                           message=f"sudo vers {target} : {program}"))
+
+    def finish(self):
+        self.events.extend(self.pending.values())
+        self.pending = {}
+        return self.events
+
+
+def parse_fail2ban_line(line, host):
+    m = FAIL2BAN_LINE.match(line.strip())
+    if not m:
+        return None
+    ban = m.group("action") == "Ban"
+    return {
+        "type": "ip_banned" if ban else "ip_unbanned",
+        "source": "fail2ban",
+        "timestamp": _iso_local(time.mktime(time.strptime(m.group("ts"), "%Y-%m-%d %H:%M:%S"))),
+        "outcome": "success",
+        "severity": "low" if ban else "info",
+        "sourceIp": m.group("ip"),
+        "host": host,
+        "message": f"Fail2ban [{m.group('jail')[:40]}] : adresse {'bannie' if ban else 'débannie'}",
+    }
+
+
+def read_new_lines(path, prev, max_bytes=MAX_BYTES_PER_RUN):
+    """Complete lines appended since the saved offset. Inode-aware: a rotated
+    or truncated file restarts at 0; a first run reads recent history only.
+    Returns (lines, new_position) — the caller saves the position only once
+    the events were accepted, so a failed send is retried next run."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return [], prev
+    if prev and prev.get("inode") == st.st_ino and prev.get("offset", 0) <= st.st_size:
+        start = prev["offset"]
+    elif prev:
+        start = 0
+    else:
+        start = max(0, st.st_size - FIRST_RUN_BYTES)
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read(max_bytes)
+    except OSError:
+        return [], prev
+    # Stop at the last newline: a line being written is read next time.
+    end = data.rfind(b"\n") + 1
+    lines = data[:end].decode("utf-8", "replace").splitlines()
+    if start and not prev and lines:
+        lines = lines[1:]  # a first run starting mid-file lands mid-line
+    return lines, {"inode": st.st_ino, "offset": start + end}
+
+
+def journal_auth(prev, max_lines):
+    """sshd / sudo entries from journald after the saved cursor (no auth.log)."""
+    cmd = ["journalctl", "--no-pager", "-o", "json", "-n", str(max_lines),
+           "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "SYSLOG_IDENTIFIER=sudo"]
+    cmd += ["--after-cursor=" + prev["cursor"]] if prev and prev.get("cursor") else ["--since", "-1h"]
+    out = run(cmd, timeout=60)
+    if out is None:
+        return [], prev
+    entries, cursor = [], (prev or {}).get("cursor")
+    for line in out.splitlines():
+        try:
+            j = json.loads(line)
+            stamp = int(j.get("__REALTIME_TIMESTAMP")) / 1_000_000
+        except (ValueError, TypeError):
+            continue
+        cursor = j.get("__CURSOR") or cursor
+        if isinstance(j.get("MESSAGE"), str):
+            entries.append((_iso_local(stamp), j.get("SYSLOG_IDENTIFIER") or "", j.get("_PID"), j["MESSAGE"]))
+    return entries, ({"cursor": cursor} if cursor else prev)
+
+
+def load_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, state):
+    """Offsets only, no content; written atomically, readable by its owner."""
+    os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, path)
+
+
+def collect_auth_events(state, host, auth_logs=AUTH_LOGS, fail2ban_log=FAIL2BAN_LOG,
+                        max_events=MAX_EVENTS_PER_RUN, now=None):
+    """New authentication and Fail2ban events since the last run, capped.
+    Returns (events, new_state)."""
+    new_state = {}
+    parser = AuthParser(host, now)
+    path = next((p for p in auth_logs if os.path.exists(p)), None)
+    if path:
+        lines, pos = read_new_lines(path, (state.get("auth") or {}) if (state.get("auth") or {}).get("path") == path else None)
+        if pos:
+            new_state["auth"] = dict(pos, path=path)
+        for line in lines:
+            parser.feed(line)
+    else:
+        entries, cursor = journal_auth(state.get("journal"), max_events * 2)
+        if cursor:
+            new_state["journal"] = cursor
+        for entry in entries:
+            parser.feed(None, from_journal=entry)
+    events = parser.finish()
+    lines, pos = read_new_lines(fail2ban_log, state.get("fail2ban"))
+    if pos:
+        new_state["fail2ban"] = pos
+    for line in lines:
+        e = parse_fail2ban_line(line, host)
+        if e:
+            events.append(e)
+    # Over the cap, keep the most recent: the offsets move on regardless, so
+    # a flood cannot stall the agent run after run.
+    events.sort(key=lambda e: e["timestamp"])
+    return events[-max_events:], new_state
+
+
+def send_events(url, token, events):
+    """POST the events in batches; True when every batch was accepted."""
+    for i in range(0, len(events), EVENT_BATCH):
+        req = urllib.request.Request(
+            url.rstrip("/") + "/api/v1/agent/events",
+            data=json.dumps({"events": events[i:i + EVENT_BATCH]}).encode("utf-8"),
+            headers={"content-type": "application/json", "authorization": "Bearer " + token,
+                     "user-agent": "codegate-agent/" + VERSION},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60):
+                pass
+        except urllib.error.HTTPError as e:
+            # 422: nothing valid in this batch (e.g. all too old) — not worth retrying.
+            if e.code != 422:
+                return False
+        except urllib.error.URLError:
+            return False
+    return True
+
+
 def collect():
     sockets = listening()
-    docker_facts = docker()
+    raw_containers = []
+    docker_facts = docker(raw_containers)
     return {
         "agentVersion": VERSION,
         "hostname": socket.gethostname()[:255],
@@ -677,6 +1126,7 @@ def collect():
         "host": host_accounts(),
         "tls": tls_audit(sockets, configured_hostnames(docker_facts)),
         "backups": backups(),
+        "packages": package_inventory(raw_containers),
     }
 
 
@@ -693,6 +1143,18 @@ def _due(url, token):
         return True  # API unreachable: audit anyway, the report call will tell
 
 
+def ship_logs(url, token, state_file):
+    state = load_state(state_file)
+    events, new_state = collect_auth_events(state, socket.gethostname()[:255])
+    if events and not send_events(url, token, events):
+        print("CodeGate: événements non envoyés, nouvel essai au prochain passage.", file=sys.stderr)
+        return
+    try:
+        save_state(state_file, new_state)
+    except OSError as e:
+        print(f"CodeGate: impossible d'enregistrer la position des journaux ({e}).", file=sys.stderr)
+
+
 def main():
     global USE_SUDO  # pylint: disable=global-statement
     p = argparse.ArgumentParser(description="CodeGate Infra Shield agent (read-only)")
@@ -703,6 +1165,11 @@ def main():
                    help="run only if an audit is due or was requested from CodeGate")
     p.add_argument("--sudo", action="store_true",
                    help="unprivileged user: run only the probes that need root through sudo -n")
+    p.add_argument("--collect-logs", action="store_true",
+                   default=os.environ.get("CODEGATE_COLLECT_LOGS") == "1",
+                   help="also send authentication events (auth.log / journald, Fail2ban)")
+    p.add_argument("--state-file", default=STATE_FILE,
+                   help="where the log offsets are kept between runs")
     args = p.parse_args()
     USE_SUDO = args.sudo and os.geteuid() != 0
 
@@ -712,12 +1179,19 @@ def main():
             token = f.read().strip()
 
     if args.dry_run:
-        print(json.dumps(collect(), indent=2, ensure_ascii=False))
+        report = collect()
+        if args.collect_logs:
+            # Shows what would be sent; the offsets are not saved.
+            report["authEvents"] = collect_auth_events(load_state(args.state_file), report["hostname"])[0]
+        print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
     if not token.startswith("cg_srv_"):
         print("CodeGate: token manquant (CODEGATE_TOKEN ou --token-file).", file=sys.stderr)
         return 2
+    if args.collect_logs:
+        # Every run, even when no audit is due: events are only useful fresh.
+        ship_logs(args.url, token, args.state_file)
     if args.scheduled and not _due(args.url, token):
         return 0
     if os.geteuid() != 0 and not USE_SUDO:

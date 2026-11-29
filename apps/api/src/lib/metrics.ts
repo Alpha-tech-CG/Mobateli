@@ -27,7 +27,10 @@ export interface Headline {
 
 export async function headline(organizationId: string, now = new Date()): Promise<Headline> {
   const [open, closed, exposedCritical, incidentsOpen, compliance] = await Promise.all([
-    prisma.vulnerability.findMany({ where: { organizationId, status: { in: [...ACTIVE] } }, select: { severity: true, priorityScore: true, dueAt: true } }),
+    prisma.vulnerability.findMany({
+      where: { organizationId, status: { in: [...ACTIVE] } },
+      select: { severity: true, priorityScore: true, dueAt: true, asset: { select: { environment: true } } },
+    }),
     prisma.vulnerability.findMany({
       where: { organizationId, status: "fixed", resolvedAt: { gte: new Date(now.getTime() - 90 * DAY) }, dueAt: { not: null } },
       select: { resolvedAt: true, dueAt: true },
@@ -39,7 +42,7 @@ export async function headline(organizationId: string, now = new Date()): Promis
   const openBySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const v of open) openBySeverity[v.severity]++;
   return {
-    score: organizationScore(open),
+    score: organizationScore(open.map((v) => ({ ...v, environment: v.asset.environment }))),
     open: open.length,
     openBySeverity,
     overdue: open.filter((v) => v.dueAt && v.dueAt < now).length,

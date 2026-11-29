@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { countWebhookFailure } from "../lib/telemetry/prometheus.js";
 import { createHash } from "node:crypto";
 import { prisma } from "@codegate/db";
 import type { AppConfig } from "../config.js";
@@ -7,7 +8,7 @@ import {
   verifyLinearSignature,
   verifyVercelSignature,
 } from "../lib/webhook-verify.js";
-import { decrypt } from "../lib/crypto.js";
+import { openSecret } from "../lib/crypto.js";
 import { getGithubSettings } from "../lib/github.js";
 import type { Jobs } from "../lib/jobs.js";
 import { recordAudit } from "../lib/audit.js";
@@ -15,6 +16,8 @@ import { evaluateDeployGate } from "../analysis/deploy-gate.js";
 import { notifySlack } from "../lib/notify.js";
 import { requestApproval } from "../lib/approvals.js";
 import { closePullRequestScope, syncSafely } from "../lib/vuln-hub.js";
+import { repositoryAllowed, type Billing } from "../lib/billing/billing.js";
+import { scmWebhookRoutes } from "./scm-webhooks.js";
 
 /** Heuristic: was this PR likely opened by an AI coding agent? (cahier §5.1) */
 export function looksAiGenerated(authorLogin: string, title: string, body: string): boolean {
@@ -85,6 +88,7 @@ async function handlePullRequest(
   payload: any,
   jobs: Jobs,
   devAutoLink: boolean,
+  billing: Billing,
 ): Promise<void> {
   const action: string = payload.action;
   if (action === "closed" && payload.repository?.id && payload.pull_request?.id) {
@@ -115,6 +119,12 @@ async function handlePullRequest(
     return;
   }
 
+  // A repository beyond the plan's limit is not tracked (and not analysed):
+  // the dashboard shows the limit, GitHub just gets its 200.
+  if (!(await repositoryAllowed(billing, organizationId, "github", String(payload.repository?.id)))) {
+    req.log.warn({ organizationId }, "repository over plan limit — PR not analysed");
+    return;
+  }
   const repositoryId = await upsertRepository(organizationId, installationId, payload.repository);
 
   const pr = payload.pull_request;
@@ -161,13 +171,14 @@ async function handlePullRequest(
   });
 }
 
-async function handleInstallationRepositories(payload: any): Promise<void> {
+async function handleInstallationRepositories(payload: any, billing: Billing): Promise<void> {
   const installationId: number | undefined = payload.installation?.id;
   if (!installationId) return;
   const organizationId = await resolveOrg(installationId);
   if (!organizationId) return;
 
   for (const repo of payload.repositories_added ?? []) {
+    if (!(await repositoryAllowed(billing, organizationId, "github", String(repo.id)))) continue;
     await upsertRepository(organizationId, installationId, repo);
   }
   for (const repo of payload.repositories_removed ?? []) {
@@ -184,6 +195,7 @@ async function handleGitlabMergeRequest(
   organizationId: string,
   payload: any,
   jobs: Jobs,
+  billing: Billing,
 ): Promise<void> {
   const attrs = payload.object_attributes ?? {};
   const action: string = attrs.action;
@@ -211,6 +223,7 @@ async function handleGitlabMergeRequest(
   if (owned && owned.organizationId !== organizationId) {
     throw new ForeignProjectError();
   }
+  if (!(await repositoryAllowed(billing, organizationId, "gitlab", String(project.id)))) return;
 
   const repoRow = await prisma.repository.upsert({
     where: { provider_externalId: { provider: "gitlab", externalId: String(project.id) } },
@@ -394,6 +407,17 @@ export async function webhookRoutes(
     (_req, body, done) => done(null, body),
   );
 
+  // Refused or failed deliveries (bad signature, bad JSON, handler error,
+  // provider not configured): one counter per provider and status, for the
+  // "webhooks en échec" alert (cahier §13.1).
+  app.addHook("onResponse", async (req, reply) => {
+    if (reply.statusCode < 400) return;
+    const provider = /^\/webhooks\/([a-z]+)/.exec(req.routeOptions.url ?? "")?.[1] ?? "unknown";
+    countWebhookFailure(provider, reply.statusCode);
+  });
+  // Bitbucket Cloud + Azure DevOps (same raw-body parser as above).
+  await scmWebhookRoutes(app, config, jobs);
+
   app.post("/webhooks/github", async (req, reply) => {
     const webhookSecret = (await getGithubSettings(config))?.webhookSecret;
     if (!webhookSecret) {
@@ -426,10 +450,10 @@ export async function webhookRoutes(
     try {
       switch (event) {
         case "pull_request":
-          await handlePullRequest(req, payload, jobs, devAutoLink);
+          await handlePullRequest(req, payload, jobs, devAutoLink, app.billing);
           break;
         case "installation_repositories":
-          await handleInstallationRepositories(payload);
+          await handleInstallationRepositories(payload, app.billing);
           break;
         case "installation": {
           const action = (payload as { action?: string }).action;
@@ -491,7 +515,7 @@ export async function webhookRoutes(
 
     try {
       if (payload.object_kind === "merge_request") {
-        await handleGitlabMergeRequest(conn.organizationId, payload, jobs);
+        await handleGitlabMergeRequest(conn.organizationId, payload, jobs, app.billing);
       }
     } catch (err) {
       if (err instanceof ForeignProjectError) {
@@ -519,7 +543,7 @@ export async function webhookRoutes(
     if (!conn?.webhookSecretEncrypted) return reply.code(404).send({ error: "not_configured" });
 
     const raw = req.body as Buffer;
-    const secret = decrypt(conn.webhookSecretEncrypted, config.ENCRYPTION_KEY);
+    const secret = await openSecret(conn.webhookSecretEncrypted, config.ENCRYPTION_KEY);
     if (!verifyLinearSignature(raw, req.headers["linear-signature"] as string | undefined, secret)) {
       return reply.code(401).send({ error: "invalid_signature" });
     }

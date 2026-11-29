@@ -2,7 +2,55 @@
 
 import { useState } from "react";
 import { SeverityBadge } from "@/components/ui";
-import type { Finding } from "@/lib/types";
+import { api } from "@/lib/api";
+import type { AiExplanation, Finding } from "@/lib/types";
+
+/**
+ * AI explanation of an alert (cahier §5.6): shown under the deterministic
+ * text, labelled as AI, and never part of the verdict. Asked on demand when
+ * the PR analysis did not explain this alert.
+ */
+function AiBlock({ f }: { f: Finding }) {
+  const [ai, setAi] = useState<AiExplanation | null>(f.details?.ai ?? null);
+  const [state, setState] = useState<"idle" | "loading" | "none">("idle");
+  if (!ai && (f.severity === "info" || f.status === "suppressed")) return null;
+  async function ask() {
+    setState("loading");
+    try {
+      const r = await api<{ ai: AiExplanation | null }>(`/api/v1/findings/${f.id}/explain`, { method: "POST" });
+      if (r.ai) setAi(r.ai);
+      setState(r.ai ? "idle" : "none");
+    } catch {
+      setState("none");
+    }
+  }
+  if (!ai) {
+    return (
+      <div className="mt-2 text-xs">
+        {state === "none" ? (
+          <span className="text-muted-foreground">Explication IA indisponible — l&apos;explication ci-dessus reste la référence.</span>
+        ) : (
+          <button type="button" onClick={ask} disabled={state === "loading"} className="text-primary hover:underline disabled:opacity-60">
+            {state === "loading" ? "Explication en cours…" : "💡 Expliquer en clair (IA)"}
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2 space-y-1 rounded border border-border bg-muted/30 px-2 py-1.5 text-xs">
+      <p>
+        <span className="font-medium">💡 En clair :</span> {ai.explanation}
+      </p>
+      <p>
+        <span className="font-medium">🛠️ Correctif suggéré :</span> {ai.fix}
+      </p>
+      <p className="text-muted-foreground">
+        Rédigé par une IA ({ai.provider === "claude" ? "Claude" : "Gemini"}) à partir de l&apos;alerte seule, secrets masqués. Sans effet sur le score ni la décision.
+      </p>
+    </div>
+  );
+}
 
 /** How well an alert is proven, shown next to its severity. */
 const ASSURANCE: Record<string, { label: string; className: string }> = {
@@ -103,6 +151,8 @@ export function FindingCard({
       {details?.observationReason ? (
         <p className="mt-1 text-xs italic text-muted-foreground">{details.observationReason}</p>
       ) : null}
+
+      <AiBlock f={f} />
 
       {details?.scenario || f.remediation ? (
         <details className="mt-2 text-xs">

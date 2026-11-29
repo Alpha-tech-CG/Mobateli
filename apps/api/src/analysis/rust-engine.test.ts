@@ -212,3 +212,13 @@ test("corroborate: unconfirmed taint-approximating regex findings are downgraded
   const confirmed: FindingResult = { ...regex, ruleId: "RUST-JS-SQLI-TAINT", confidence: "high" };
   assert.equal(corroborate([regex], [confirmed], true)[0]!.confidence, "medium");
 });
+
+test("mergeRustFindings notes the rules as a second engine when both report the issue", () => {
+  const base: FindingResult[] = [
+    { type: "sast", severity: "high", title: "SQL concat", description: "regex rule", filePath: "src/db.ts", line: 12, ruleId: "SQL_STRING_CONCAT" },
+  ];
+  const [merged] = mergeRustFindings(base, [sqliJson as unknown as FindingResult]);
+  assert.deepEqual(merged!.corroboratedBy, ["rules"]);
+  const [alone] = mergeRustFindings([], [sqliJson as unknown as FindingResult]);
+  assert.equal(alone!.corroboratedBy, undefined);
+});

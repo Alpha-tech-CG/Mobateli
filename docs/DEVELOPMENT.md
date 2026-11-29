@@ -39,12 +39,19 @@ Copier `.env.example` → `.env` et renseigner au minimum `DATABASE_URL`, `JWT_S
 | `DATABASE_URL` | ✅ | `postgresql://codegate:codegate@127.0.0.1:5434/codegate` |
 | `REDIS_URL` | — | défaut `redis://127.0.0.1:6380` |
 | `JWT_SECRET` | ✅ | ≥ 32 caractères |
-| `ENCRYPTION_KEY` | ✅ | 32 octets encodés en base64 (AES-256-GCM) |
+| `ENCRYPTION_KEY` | ✅ | 32 octets encodés en base64 : clé de chiffrement de clés (KEK) locale courante |
+| `ENCRYPTION_KEY_ID` | — | identifiant de la clé courante, inscrit dans chaque chiffré (défaut `k1`) |
+| `ENCRYPTION_KEYS_PREVIOUS` | — | clés retirées encore lisibles, `id:base64,id:base64` (voir § 9.1) |
+| `KMS_KEY_ID` / `KMS_REGION` | — | clé AWS KMS (id, ARN ou alias) : les clés de données viennent alors de KMS |
 | `WEB_ORIGIN` | — | origine CORS en production (défaut `http://localhost:3000`) |
 | `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` / `GITHUB_WEBHOOK_SECRET` | — | GitHub App (sinon les routes GitHub renvoient 503) |
 | `VERCEL_WEBHOOK_SECRET` | — | vérification du webhook Vercel |
 | `PUBLIC_API_URL` | — | base publique de l'API (URLs SAML SP), défaut `http://localhost:4000` |
 | `NEXT_PUBLIC_API_URL` | — | (web) URL de l'API, défaut `http://127.0.0.1:4000` |
+| `SENTRY_DSN` / `SENTRY_ENVIRONMENT` | — | remontée d'erreurs Sentry de l'API (et du serveur Next.js) — voir §12 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | — | export des traces OpenTelemetry (OTLP/HTTP) — voir §12 |
+| `METRICS_TOKEN` / `WORKER_METRICS_PORT` | — | `/metrics` Prometheus protégé par jeton — voir §12 |
+| `NEXT_PUBLIC_SENTRY_DSN` / `NEXT_PUBLIC_SENTRY_ENVIRONMENT` | — | (web) Sentry côté navigateur, lu au build |
 
 > `127.0.0.1` est préféré à `localhost` dans `DATABASE_URL` (évite une résolution IPv6 capricieuse sous Windows).
 
@@ -117,16 +124,18 @@ pnpm --filter @codegate/api bench -- --engines core,rust --check    # échoue si
 catégorie perd un vrai positif ou gagne un faux positif. Après une
 amélioration, relancer avec `--update-baseline` et committer la baseline.
 
-## 8. Moteur IA (optionnel)
+## 8. Explication IA (optionnel)
 
-```bash
-cd services/ai-engine
-python -m venv .venv && . .venv/Scripts/activate   # Windows
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
-
-`POST /explain` renvoie une explication en langage clair ; sans `ANTHROPIC_API_KEY`, l'explication est déterministe (templates).
+Avec `ANTHROPIC_API_KEY` (modèle `ANTHROPIC_MODEL`, par défaut `claude-opus-5-5`),
+l'API ajoute aux principales alertes d'une PR une explication en langage clair
+et un correctif suggéré (commentaire PR et fiche de l'alerte,
+`POST /api/v1/findings/:id/explain` à la demande). `GEMINI_API_KEY` sert
+d'alternative (`AI_EXPLAIN_PROVIDER=auto|claude|gemini|off`). Sans clé, en cas
+d'erreur ou au-delà de `AI_EXPLAIN_TIMEOUT_MS`, seule l'explication
+déterministe est affichée. L'IA ne décide jamais : ni le score ni la décision
+ne lisent son texte. Le code et les textes du dépôt lui sont envoyés comme
+données délimitées, secrets masqués et taille plafonnée ; une tentative
+d'injection est journalisée (`ai_explainer.injection_attempt`).
 
 ## 9. Intégrations
 
@@ -162,6 +171,28 @@ reste en production. Un déploiement d'aperçu ne migre jamais.
 
 Les secrets d'intégration (clé Linear, URL Slack, secret TOTP) sont **chiffrés au repos** (AES-256-GCM) et ne sont jamais renvoyés par l'API.
 
+### 9.1 Clés de chiffrement : ajout, rotation, retrait (cahier §10.3)
+
+**Principe (chiffrement d'enveloppe).** Chaque secret a sa propre clé de données (DEK, 256 bits, aléatoire) ; le secret est chiffré par la DEK (AES-256-GCM) et la DEK est stockée à côté, chiffrée par une clé de chiffrement de clés (KEK). La KEK est soit locale (`ENCRYPTION_KEY`), soit une clé **AWS KMS** (`KMS_KEY_ID`, qui ne quitte jamais AWS : `GenerateDataKey` / `Decrypt`). Format stocké : `cg2.<kek>.<DEK chiffrée>.<secret chiffré>`, où `<kek>` vaut `local-<ENCRYPTION_KEY_ID>` ou `kms-<empreinte de la clé>` (l'ARN n'est pas stocké). L'en-tête est authentifié : un chiffré modifié ou redirigé vers une autre clé est refusé. Les anciens chiffrés (sans en-tête, d'avant la gestion des clés) restent lisibles avec la clé courante ou une clé précédente.
+
+Code : `apps/api/src/lib/crypto.ts` (`sealSecret` / `openSecret`, `LocalKeyProvider`, `KmsKeyProvider`), job : `apps/api/src/lib/key-rotation.ts`. Toute nouvelle colonne chiffrée doit être ajoutée à `ENCRYPTED_COLUMNS` dans ce fichier.
+
+**Ajouter une clé et faire la rotation (clé locale).**
+
+1. Générer la nouvelle clé : `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+2. Dans l'environnement de l'API **et** du worker :
+   - `ENCRYPTION_KEYS_PREVIOUS` ← ajouter l'ancienne clé avec son id, ex. `k1:<ancienne clé>` ;
+   - `ENCRYPTION_KEY` ← la nouvelle clé, `ENCRYPTION_KEY_ID` ← un nouvel id (ex. `k2`).
+   Redéployer. Les nouveaux secrets sont chiffrés sous `k2` ; les anciens se lisent toujours.
+3. Ré-chiffrer l'existant : la maintenance quotidienne (`/api/v1/cron/maintenance`) le fait par tranches de 15 s jusqu'à épuisement, ou l'opérateur de la plateforme (propriétaire de l'organisation plateforme) le déclenche :
+   - état : `GET /api/v1/platform/encryption-keys` → nombre de secrets par clé (`byKey`) et restants (`stale`) ;
+   - rotation : `POST /api/v1/platform/encryption-keys/rotate` `{}` (options : `batchSize`, `force: true` pour donner une nouvelle DEK à tout, `cursor` renvoyé quand la limite de 45 s est atteinte — relancer avec ce `cursor`, ou sans : le job est idempotent et saute ce qui est déjà à jour).
+   Chaque passage est journalisé (`encryption_keys.rotated`, comptes et ids uniquement, jamais de valeur). Les lignes illisibles sont listées par id (`failedIds`) sans bloquer les autres.
+
+**Retirer une clé.** Quand `GET …/encryption-keys` ne montre plus ni `legacy` ni `local-k1` (`stale` = 0, hors lignes en échec traitées à part), retirer `k1:` de `ENCRYPTION_KEYS_PREVIOUS` et redéployer. Une clé retirée trop tôt rend illisibles les secrets encore sous elle : vérifier l'inventaire d'abord. Garder une copie de l'ancienne clé dans le coffre de secrets le temps de la rétention des sauvegardes de la base (une sauvegarde restaurée contient des chiffrés sous l'ancienne clé).
+
+**Passer à AWS KMS.** Créer une clé KMS symétrique (`SYMMETRIC_DEFAULT`) avec la rotation automatique annuelle activée ; autoriser le rôle de l'API à `kms:GenerateDataKey` et `kms:Decrypt` sur cette clé (contexte de chiffrement `application=codegate`, `purpose=secret-dek`). Définir `KMS_KEY_ID` (et `KMS_REGION` si la région n'est pas dans l'environnement AWS), garder `ENCRYPTION_KEY` (lecture de l'existant), redéployer, puis lancer la rotation : tout passe sous `kms-…`. La rotation automatique de KMS ne demande aucun ré-chiffrement ; un changement de `KMS_KEY_ID` si, via la même procédure (les anciens blobs restent déchiffrables tant que l'IAM l'autorise). Les tests n'appellent jamais AWS (client KMS simulé).
+
 ## 10. Note Docker Desktop (Windows)
 
 Sur Docker Desktop (Windows), une connexion Postgres **inactive** est coupée par le NAT ; Prisma peut alors servir une connexion morte et le premier appel échoue en `P1001`/`P1017`. Mitigations en place :
@@ -176,3 +207,51 @@ Le **schema-engine** de Prisma (migrations) reste capricieux dans cet environnem
 - TypeScript strict partout (`tsconfig.base.json`, `exactOptionalPropertyTypes`).
 - `pnpm -r typecheck` vérifie tous les paquets.
 - Fins de ligne normalisées en LF (`.gitattributes`).
+
+## 12. Observabilité (§9.5, §13.1)
+
+Trois briques indépendantes, **chacune désactivée tant que sa variable est absente ou vide** : rien n'est chargé, envoyé ni exposé sinon (les SDK sont importés à la demande).
+
+| Brique | Variables | Ce qui est collecté |
+|---|---|---|
+| Erreurs (Sentry) | `SENTRY_DSN`, `SENTRY_ENVIRONMENT` (API, serveur Next.js) ; `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_SENTRY_ENVIRONMENT` (navigateur, lues au build) | erreurs 500 de l'API, échecs d'analyse de PR (dernière tentative seulement), erreurs de rendu et de route handlers Next.js, erreurs non rattrapées du navigateur |
+| Traces (OpenTelemetry) | `OTEL_EXPORTER_OTLP_ENDPOINT` (URL de base du collecteur ; les spans partent vers `<endpoint>/v1/traces`), `OTEL_SERVICE_NAME` (défaut `codegate-api`, le worker ajoute `-worker`), `OTEL_EXPORTER_OTLP_HEADERS` (en-têtes du collecteur, ex. clé d'API) | une span serveur par requête HTTP (contexte W3C `traceparent` repris), les requêtes Prisma, les appels sortants (GitHub, GitLab…), et l'analyse de PR : `pr.analysis` → `pr.analysis.fetch_diff`, `pr.analysis.analyze` (une span par moteur, `analysis.engine.<id>`), `pr.analysis.persist`, `pr.analysis.feedback`. Le contexte traverse la file BullMQ : webhook et analyse forment une seule trace |
+| Métriques (Prometheus) | `METRICS_TOKEN` (≥ 24 caractères), `WORKER_METRICS_PORT` | voir ci-dessous |
+
+### Nettoyage des données (§10.3)
+
+Avant tout envoi à Sentry, `apps/api/src/lib/telemetry/scrub.ts` retire les corps de requête, cookies, variables locales, l'e-mail et l'IP de l'utilisateur (seul son id reste), ne garde qu'une liste blanche d'en-têtes (pas d'`Authorization`, de `Cookie` ni de signatures de webhooks), remplace toute valeur rangée sous une clé sensible (`password`, `token`, `secret`, `apiKey`…) et masque dans le texte libre les formes connues de secrets : bearer, JWT, jetons GitHub/GitLab/AWS/Slack/Stripe/Google/Resend, clés CodeGate `cgk_`, clés privées PEM, identifiants dans une URL, paramètres `?token=` / `?code=`… La collecte à la source est aussi coupée (`dataCollection`). Les spans ne portent que le chemin (jamais la query string), les URL sortantes y sont nettoyées, et Prisma n'y met pas les valeurs des paramètres SQL.
+
+Le web, déployé hors du workspace, embarque une copie **identique** du nettoyeur (`apps/web/src/lib/sentry-scrub.ts`) ; un test échoue si les deux divergent : modifier `scrub.ts`, puis le recopier.
+
+### Métriques
+
+`GET /metrics` (API) exige `Authorization: Bearer $METRICS_TOKEN` (401 sinon ; sans jeton configuré, la route n'existe pas). En mode `queue`, l'analyse tourne dans le worker : définir `WORKER_METRICS_PORT` pour qu'il expose son propre `/metrics` (même jeton), et le scraper aussi.
+
+| Métrique | Type | Usage |
+|---|---|---|
+| `codegate_pr_analysis_first_result_seconds{mode}` | histogramme | réception du webhook → décision enregistrée (objectif < 30 s : bucket `le="30"`) |
+| `codegate_pr_analysis_full_seconds{mode}` | histogramme | réception → fin, retour GitHub/GitLab compris (objectif < 3 min : bucket `le="180"`) |
+| `codegate_pr_analysis_stage_seconds{stage}` | histogramme | `fetch_diff`, `analyze`, `persist`, `feedback` |
+| `codegate_pr_analysis_total{outcome}` | compteur | `completed`, `escalated`, `failed` |
+| `codegate_scan_duration_seconds{kind,engine,status}` | histogramme | durée de chaque moteur (secrets, SAST, SCA, Semgrep…) et son statut |
+| `codegate_queue_depth{queue,state}` | jauge | travaux `waiting` / `active` / `delayed` / `failed` (BullMQ) ; en mode `inline`, analyses en cours dans l'instance |
+| `codegate_webhook_failures_total{provider,status_code}` | compteur | webhooks refusés (signature, JSON, non configuré) ou en erreur |
+| `codegate_http_request_duration_seconds{method,route,status_code}` | histogramme | latence de l'API par motif de route |
+| `codegate_process_*`, `codegate_nodejs_*` | divers | processus Node.js (CPU, mémoire, boucle d'événements) |
+
+Exemple de scrape :
+
+```yaml
+scrape_configs:
+  - job_name: codegate-api
+    scheme: https
+    authorization: { credentials_file: /etc/prometheus/codegate-metrics-token }
+    static_configs: [{ targets: ["api.codegate.example"] }]
+```
+
+Les règles d'alerte correspondant aux objectifs §13.1 sont dans [`docs/observability/prometheus-alerts.yml`](observability/prometheus-alerts.yml).
+
+> Sur Vercel, chaque instance serverless a ses propres compteurs et peut être recyclée : `/metrics` n'y donne qu'une vue partielle. Pour les métriques, préférer le déploiement avec worker. Les traces et Sentry fonctionnent partout (envoi forcé avant la mise en veille de l'instance).
+
+Essai en local : générer un jeton (`node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`), le mettre dans `METRICS_TOKEN`, puis `curl -H "Authorization: Bearer <jeton>" http://127.0.0.1:4000/metrics`. Pour les traces, un Jaeger local suffit : `docker run --rm -p 16686:16686 -p 4318:4318 jaegertracing/all-in-one`, puis `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`.

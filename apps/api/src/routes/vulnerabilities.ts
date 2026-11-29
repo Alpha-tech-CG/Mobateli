@@ -6,6 +6,7 @@ import {
   type FindingFeedbackInput,
   slaPolicySchema,
   updateVulnerabilitySchema,
+  validateVulnerabilitySchema,
   vulnerabilitiesQuerySchema,
   vulnerabilityTicketSchema,
   type Role,
@@ -18,9 +19,11 @@ import { DEFAULT_SLA, dueDate, slaFor } from "../lib/vuln-hub.js";
 import { createVulnerabilityTicket, TicketError } from "../lib/vuln-tickets.js";
 import { FixPrError, planFixPr } from "../lib/remediation-pr.js";
 import { requestApproval } from "../lib/approvals.js";
-import { organizationScore } from "../analysis/priority.js";
+import { environmentOf, organizationScore } from "../analysis/priority.js";
 import { applyRepositoryVerdict } from "../lib/verdicts.js";
 import { assetScopeWhere, teamScope, vulnScopeWhere } from "../lib/scope.js";
+import { humanConfirmed, needsReview, vulnConfidence } from "../analysis/vuln-assurance.js";
+import { replayVulnerability, ReplayError } from "../lib/replay.js";
 
 /** Vulnerability Hub (extension plateforme §4.6). */
 
@@ -29,6 +32,8 @@ const TRIAGE: ReadonlySet<Role> = new Set(["owner", "admin", "security_manager"]
 const WORK: Role[] = ["owner", "admin", "security_manager", "devops", "developer"];
 const ACTIVE = ["open", "in_progress"] as const;
 const DAY = 86_400_000;
+/** High/critical without a verified proof. */
+const TO_CONFIRM: Prisma.VulnerabilityWhereInput = { severity: { in: ["high", "critical"] }, assurance: { not: "verified" } };
 
 type Vuln = Prisma.VulnerabilityGetPayload<{ include: { asset: { select: { id: true; name: true; type: true; repositoryId: true; serverId: true } } } }>;
 
@@ -46,8 +51,8 @@ async function applyChange(
   actor: { userId: string; role: Role; organizationId: string },
 ): Promise<{ error?: string; data?: Prisma.VulnerabilityUpdateInput }> {
   const data: Prisma.VulnerabilityUpdateInput = {};
-  const verdict = body.status === "accepted" || body.status === "false_positive";
-  const undoVerdict = v.status === "accepted" || v.status === "false_positive";
+  const verdict = body.status === "accepted" || body.status === "false_positive" || body.status === "mitigated";
+  const undoVerdict = v.status === "accepted" || v.status === "false_positive" || v.status === "mitigated";
 
   if (body.status !== undefined && body.status !== v.status) {
     if ((verdict || undoVerdict) && !TRIAGE.has(actor.role)) return { error: "forbidden" };
@@ -59,9 +64,12 @@ async function applyChange(
 
     const ref = v.sourceRef as Record<string, unknown>;
     // Code: verdict on the alert, repository-wide (FindingFeedback).
-    if ((v.source === "pr" || v.source === "repo_scan") && typeof ref.findingFingerprint === "string" && typeof ref.repositoryId === "string" && (verdict || undoVerdict)) {
+    // A mitigation is a hub-level decision: the alert itself stays true in the module.
+    const moduleVerdict = body.status === "accepted" || body.status === "false_positive";
+    const undoModuleVerdict = v.status === "accepted" || v.status === "false_positive";
+    if ((v.source === "pr" || v.source === "repo_scan") && typeof ref.findingFingerprint === "string" && typeof ref.repositoryId === "string" && (moduleVerdict || undoModuleVerdict)) {
       let input: FindingFeedbackInput | null = null;
-      if (verdict) {
+      if (moduleVerdict) {
         const parsed = findingFeedbackSchema.safeParse({
           verdict: body.status === "accepted" ? "accepted_risk" : "false_positive",
           note: body.reason,
@@ -119,7 +127,7 @@ async function applyChange(
 }
 
 export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfig) {
-  const include = { asset: { select: { id: true, name: true, type: true, repositoryId: true, serverId: true } } } as const;
+  const include = { asset: { select: { id: true, name: true, type: true, repositoryId: true, serverId: true, environment: true } } } as const;
 
   app.get("/api/v1/vulnerabilities", { preHandler: [app.authenticate] }, async (req) => {
     const orgId = req.principal.organizationId;
@@ -132,6 +140,12 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
       ...(q.status === "active" ? { status: { in: [...ACTIVE] } } : q.status === "all" ? {} : { status: q.status }),
       ...(q.severity ? { severity: q.severity } : {}),
       ...(q.source ? { source: q.source } : {}),
+      ...(q.environment === "production"
+        ? { asset: { OR: [{ environment: "production" }, { environment: null }] } }
+        : q.environment
+          ? { asset: { environment: q.environment } }
+          : {}),
+      ...(q.assurance === "to_confirm" ? TO_CONFIRM : q.assurance ? { assurance: q.assurance } : {}),
       ...(q.assetId ? { OR: [{ assetId: q.assetId }, { asset: { parentId: q.assetId } }] } : {}),
       ...(q.assigneeId === "me" ? { assigneeId: req.principal.userId } : q.assigneeId === "none" ? { assigneeId: null } : q.assigneeId ? { assigneeId: q.assigneeId } : {}),
       ...(q.team ? { team: q.team } : {}),
@@ -162,7 +176,7 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
     const [open, byStatus, closed, assets, exposedCritical] = await Promise.all([
       prisma.vulnerability.findMany({
         where: { organizationId: orgId, status: { in: [...ACTIVE] }, AND: [vScope] },
-        select: { severity: true, priorityScore: true, dueAt: true, assetId: true, source: true },
+        select: { severity: true, priorityScore: true, dueAt: true, assetId: true, source: true, assurance: true, asset: { select: { environment: true } } },
       }),
       prisma.vulnerability.groupBy({ by: ["status"], where: { organizationId: orgId, AND: [vScope] }, _count: { _all: true } }),
       prisma.vulnerability.findMany({
@@ -179,6 +193,11 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
       bySeverity[v.severity]++;
       bySource[v.source] = (bySource[v.source] ?? 0) + 1;
     }
+    const byEnvironment: Record<string, number> = { production: 0, staging: 0, development: 0 };
+    for (const v of open) byEnvironment[environmentOf(v.asset.environment)]!++;
+    const byAssurance: Record<string, number> = {};
+    for (const v of open) byAssurance[v.assurance] = (byAssurance[v.assurance] ?? 0) + 1;
+    const toConfirm = open.filter(needsReview).length;
     const overdue = open.filter((v) => v.dueAt && v.dueAt < now).length;
     const withinSla = closed.filter((v) => v.resolvedAt! <= v.dueAt!).length;
     const criticalClosed = closed.filter((v) => v.severity === "critical");
@@ -187,12 +206,15 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
       : null;
 
     return {
-      score: organizationScore(open),
+      score: organizationScore(open.map((v) => ({ ...v, environment: v.asset.environment }))),
       assets,
       exposedCriticalAssets: exposedCritical,
       open: open.length,
       bySeverity,
       bySource,
+      byAssurance,
+      byEnvironment,
+      toConfirm,
       byStatus: Object.fromEntries(byStatus.map((s) => [s.status, s._count._all])),
       overdue,
       slaCompliance: closed.length ? Math.round((withinSla / closed.length) * 100) : null,
@@ -233,6 +255,85 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
         },
       });
       return { vulnerability: updated };
+    },
+  );
+
+  // Human validation: a person reproduced the entry (or sends it back for review).
+  app.post(
+    "/api/v1/vulnerabilities/:id/validation",
+    { preHandler: [app.authenticate, app.requireRole("owner", "admin", "security_manager")] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const body = validateVulnerabilitySchema.parse(req.body);
+      const v = await prisma.vulnerability.findFirst({ where: { id, organizationId: req.principal.organizationId, AND: [vulnScopeWhere(await teamScope(req.principal))] }, include });
+      if (!v) return reply.code(404).send({ error: "not_found" });
+      // Either way the person's decision stands over later analyses.
+      const proof =
+        body.decision === "confirmed"
+          ? humanConfirmed()
+          : vulnConfidence({ severity: v.severity, assurance: "uncertain", evidence: v.evidence, location: v.location });
+      const updated = await prisma.vulnerability.update({
+        where: { id },
+        data: {
+          assurance: proof.assurance,
+          confidence: proof.confidence,
+          confidenceDetail: proof.factors as unknown as Prisma.InputJsonValue,
+          validatedAt: new Date(),
+          validatedById: req.principal.userId,
+          validationNote: body.note,
+        },
+        include,
+      });
+      await recordAudit({
+        organizationId: req.principal.organizationId,
+        actorType: "user",
+        actorId: req.principal.userId,
+        action: body.decision === "confirmed" ? "vulnerability.confirmed" : "vulnerability.review_requested",
+        resourceType: "vulnerability",
+        resourceId: id,
+        metadata: { title: v.title, from: v.assurance, to: proof.assurance, note: body.note },
+      });
+      return { vulnerability: updated };
+    },
+  );
+
+  // Controlled replay of a web entry: the same requests, on the verified target.
+  app.post(
+    "/api/v1/vulnerabilities/:id/replay",
+    { preHandler: [app.authenticate, app.requireRole("owner", "admin", "security_manager", "devops")] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const orgId = req.principal.organizationId;
+      const visible = await prisma.vulnerability.count({ where: { id, organizationId: orgId, AND: [vulnScopeWhere(await teamScope(req.principal))] } });
+      if (!visible) return reply.code(404).send({ error: "not_found" });
+      try {
+        const r = await replayVulnerability(orgId, id, req.principal.userId);
+        await recordAudit({
+          organizationId: orgId,
+          actorType: "user",
+          actorId: req.principal.userId,
+          action: "vulnerability.replayed",
+          resourceType: "vulnerability",
+          resourceId: id,
+          metadata: {
+            title: r.vulnerability.title,
+            outcome: r.record.outcome,
+            request: r.record.request,
+            requests: r.record.requests,
+            from: r.before,
+            to: { assurance: r.vulnerability.assurance, confidence: r.vulnerability.confidence },
+          },
+        });
+        const vulnerability = await prisma.vulnerability.findUniqueOrThrow({ where: { id }, include });
+        return { replay: r.record, vulnerability };
+      } catch (err) {
+        if (err instanceof ReplayError) {
+          const code = err.message;
+          const status = code === "not_found" || code === "target_gone" ? 404 : code === "replay_cooldown" ? 429 : code === "replay_error" ? 502 : 409;
+          return reply.code(status).send({ error: code });
+        }
+        throw err;
+      }
     },
   );
 

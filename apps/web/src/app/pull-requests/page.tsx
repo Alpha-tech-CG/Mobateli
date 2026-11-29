@@ -8,11 +8,14 @@ import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, StatusBadge, PageHeader, btn, Notice, Th } from "@/components/ui";
 import type { OpenPullRequest, PullRequestListItem, RepositoryRow } from "@/lib/types";
+import { scmLabel } from "@/lib/scm-label";
 
 const ERRORS: Record<string, string> = {
   github_not_installed: "L'App GitHub n'a pas accès à ce dépôt : installez-la dessus depuis Intégrations.",
   gitlab_api_not_configured: "Ajoutez un jeton d'accès GitLab dans Intégrations pour lister ses merge requests.",
-  provider_unreachable: "Impossible de joindre GitHub / GitLab pour le moment.",
+  bitbucket_not_connected: "Connectez Bitbucket dans Intégrations pour lister ses pull requests.",
+  azure_devops_not_connected: "Connectez Azure DevOps dans Intégrations pour lister ses pull requests.",
+  provider_unreachable: "Impossible de joindre le fournisseur Git pour le moment.",
   pull_request_not_open: "Cette PR n'est plus ouverte.",
   mfa_enrollment_required: "Activez d'abord la MFA (Sécurité du compte).",
 };
@@ -99,7 +102,7 @@ function PullRequests() {
             <option value="">Tous les projets</option>
             {repos.map((r) => (
               <option key={r.id} value={r.id}>
-                {r.name} ({r.provider})
+                {r.name} ({scmLabel(r.provider)})
               </option>
             ))}
           </select>

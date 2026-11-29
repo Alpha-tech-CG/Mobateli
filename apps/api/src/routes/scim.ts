@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "@codegate/db";
 import { hashPassword } from "../lib/password.js";
 import { recordAudit } from "../lib/audit.js";
+import { limitMessage } from "../lib/billing/plans.js";
 
 /**
  * SCIM 2.0 provisioning (cahier §12.2 P3). An IdP (Okta, Entra ID…) pushes
@@ -88,6 +89,9 @@ export async function scimRoutes(app: FastifyInstance) {
       // Idempotent provisioning: 409 per SCIM when the user already exists.
       return scimError(reply, 409, "User already exists");
     }
+    const seat = await app.billing.check(req.scimOrgId!, "members");
+    // The IdP shows `detail` to its admin: say why, in the platform language.
+    if (!seat.allowed) return scimError(reply, 402, limitMessage(seat));
 
     const user = await prisma.user.create({
       data: {
@@ -152,6 +156,11 @@ export async function scimRoutes(app: FastifyInstance) {
       }
     }
 
+    if (active && !user.active) {
+      // Reactivation takes a seat back.
+      const seat = await app.billing.check(req.scimOrgId!, "members");
+      if (!seat.allowed) return scimError(reply, 402, limitMessage(seat));
+    }
     const updated = await prisma.user.update({ where: { id }, data: { active } });
     await recordAudit({
       organizationId: req.scimOrgId!,

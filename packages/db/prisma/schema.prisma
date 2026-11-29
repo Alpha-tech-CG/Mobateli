@@ -28,6 +28,8 @@ enum Role {
 enum ScmProvider {
   github
   gitlab
+  bitbucket
+  azure_devops
 }
 
 enum ProtectionLevel {
@@ -128,6 +130,17 @@ model Organization {
   id               String   @id @default(uuid()) @db.Uuid
   name             String
   plan             String   @default("free")
+  // SaaS billing (cahier §9.5). All null on a self-hosted deployment (no
+  // STRIPE_SECRET_KEY): limits are not enforced there.
+  stripeCustomerId     String?   @unique
+  stripeSubscriptionId String?   @unique
+  // Stripe subscription status (active, trialing, past_due, canceled…).
+  subscriptionStatus   String?
+  currentPeriodEnd     DateTime?
+  cancelAtPeriodEnd    Boolean   @default(false)
+  // `created` of the last subscription event applied: an older event that
+  // Stripe delivers late never overwrites a newer state.
+  billingEventAt       DateTime?
   region           String   @default("eu")
   createdAt        DateTime @default(now())
   // Analysis parameters (engines, ignored paths, thresholds…). Shape and
@@ -142,6 +155,8 @@ model Organization {
   linearConnection    LinearConnection?
   slackConnection     SlackConnection?
   gitlabConnection    GitlabConnection?
+  bitbucketConnection BitbucketConnection?
+  azureDevopsConnection AzureDevopsConnection?
   jiraConnection      JiraConnection?
   scimToken           ScimToken?
   samlConnection      SamlConnection?
@@ -162,11 +177,14 @@ model Organization {
   scanTargets         ScanTarget[]
   oidcConnection      OidcConnection?
   securityEvents      SecurityEvent[]
+  idpLogConnections   IdpLogConnection[]
   detectionRules      DetectionRule[]
   incidents           Incident[]
   attestations        ComplianceAttestation[]
   metricSnapshots     MetricSnapshot[]
   reportSubscriptions ReportSubscription[]
+  stripeEvents        StripeEvent[]
+  cloudConnections    CloudConnection[]
 
   @@map("organizations")
 }
@@ -546,8 +564,11 @@ model BruteForceTest {
   result       String
   summary      String
   evidence     Json
-  createdById  String?  @db.Uuid
-  createdAt    DateTime @default(now())
+  /// "done", or "running" while a background test (OTP expiry) waits.
+  status       String    @default("done")
+  completedAt  DateTime?
+  createdById  String?   @db.Uuid
+  createdAt    DateTime  @default(now())
 
   target BruteForceTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
 
@@ -786,6 +807,50 @@ model GitlabConnection {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("gitlab_connections")
+}
+
+/// Bitbucket Cloud connection (extension plateforme, Phase D). One workspace
+/// per organization. Credentials (workspace access token, or OAuth consumer
+/// key + secret) are a JSON object encrypted with lib/crypto.ts. The webhook
+/// secret must stay recoverable to recompute the HMAC, so it is encrypted
+/// rather than hashed.
+model BitbucketConnection {
+  id                     String   @id @default(uuid()) @db.Uuid
+  organizationId         String   @unique @db.Uuid
+  workspace              String
+  /// "access_token" | "oauth_consumer"
+  authType               String
+  credentialsEncrypted   String
+  webhookSecretEncrypted String
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("bitbucket_connections")
+}
+
+/// Azure DevOps Services connection (extension plateforme, Phase D). One
+/// Azure DevOps organization per CodeGate organization. Credentials (PAT, or
+/// Entra service principal) are an encrypted JSON object. Service hooks
+/// authenticate with HTTP basic auth: CodeGate generates the password and
+/// only keeps its SHA-256, like the GitLab webhook token.
+model AzureDevopsConnection {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @unique @db.Uuid
+  /// https://dev.azure.com/{organization}
+  organizationUrl      String
+  /// "pat" | "service_principal"
+  authType             String
+  credentialsEncrypted String
+  webhookUsername      String
+  webhookPasswordHash  String
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("azure_devops_connections")
 }
 
 /// SAML SSO connection (cahier §12.2 P3). The IdP cert is public (verification
@@ -1083,6 +1148,8 @@ enum VulnStatus {
   fixed
   accepted
   false_positive
+  /// A compensating control reduces the risk (WAF rule, network isolation…).
+  mitigated
 }
 
 /// One thing the organization exposes or depends on. Repositories, servers,
@@ -1175,53 +1242,68 @@ model AssetChange {
 /// Unified index of every module's findings: one row per distinct problem on
 /// an asset. The module tables stay the detailed proof (`sourceRef`).
 model Vulnerability {
-  id             String     @id @default(uuid()) @db.Uuid
-  organizationId String     @db.Uuid
-  assetId        String     @db.Uuid
+  id               String     @id @default(uuid()) @db.Uuid
+  organizationId   String     @db.Uuid
+  assetId          String     @db.Uuid
   /// sha256(asset, source, scope, rule, location) — the dedup key.
-  fingerprint    String
+  fingerprint      String
   /// pr | repo_scan | infra | backup
-  source         String
+  source           String
   /// Unit replaced as a whole by each analysis (a PR, a repository snapshot,
   /// a server report, a backup job): what it no longer reports is fixed.
-  scopeKey       String
-  category       String
-  ruleId         String
-  title          String
-  severity       Severity
-  cvss           Decimal?   @db.Decimal(3, 1)
-  cveIds         String[]   @default([])
-  cwe            String?
-  owaspRef       String?
-  epss           Decimal?   @db.Decimal(6, 5)
-  inKev          Boolean    @default(false)
-  fixAvailable   Boolean?
-  exposure       String?
-  priorityScore  Int
-  priorityDetail Json
-  location       String?
-  evidence       String?
-  remediation    String?
-  status         VulnStatus @default(open)
-  statusReason   String?
-  assigneeId     String?    @db.Uuid
-  team           String?
-  dueAt          DateTime?
-  slaAlertedAt   DateTime?
-  ticketProvider String?
-  ticketUrl      String?
+  scopeKey         String
+  category         String
+  ruleId           String
+  title            String
+  severity         Severity
+  cvss             Decimal?   @db.Decimal(3, 1)
+  cveIds           String[]   @default([])
+  cwe              String?
+  owaspRef         String?
+  epss             Decimal?   @db.Decimal(6, 5)
+  inKev            Boolean    @default(false)
+  fixAvailable     Boolean?
+  exposure         String?
+  priorityScore    Int
+  priorityDetail   Json
+  location         String?
+  evidence         String?
+  remediation      String?
+  status           VulnStatus @default(open)
+  statusReason     String?
+  /// How well the entry is proven, distinct from severity: verified | likely
+  /// | uncertain | information. Computed per source at each sync, unless a
+  /// person validated it (validatedAt).
+  assurance        String     @default("likely")
+  /// 0–100: quality of the proof, reproducibility, human validation.
+  confidence       Int        @default(50)
+  /// The factors behind `confidence`, each with its points.
+  confidenceDetail Json?
+  /// A person confirmed it (assurance verified) or sent it back for review.
+  validatedAt      DateTime?
+  validatedById    String?    @db.Uuid
+  validationNote   String?
+  /// Last controlled replay of the request that raised it (Web Shield).
+  replay           Json?
+  assigneeId       String?    @db.Uuid
+  team             String?
+  dueAt            DateTime?
+  slaAlertedAt     DateTime?
+  ticketProvider   String?
+  ticketUrl        String?
   /// Remediation pull request opened by CodeGate after approval.
-  fixPrUrl       String?
-  sourceRef      Json
-  firstSeenAt    DateTime   @default(now())
-  lastSeenAt     DateTime   @default(now())
-  resolvedAt     DateTime?
+  fixPrUrl         String?
+  sourceRef        Json
+  firstSeenAt      DateTime   @default(now())
+  lastSeenAt       DateTime   @default(now())
+  resolvedAt       DateTime?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   asset        Asset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, fingerprint])
   @@index([organizationId, status, priorityScore])
+  @@index([organizationId, assurance])
   @@index([assetId, source, scopeKey])
   @@map("vulnerabilities")
 }
@@ -1374,13 +1456,45 @@ model SecurityEvent {
   message         String?
   /// Truncated original event, secrets masked at ingestion.
   raw             Json?
+  /// The provider's own event id (Okta uuid, Entra id) when pulled by a
+  /// connector: a re-pull of the same page never stores an event twice.
+  externalId      String?
   createdAt       DateTime @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
+  @@unique([organizationId, source, externalId])
   @@index([organizationId, eventTime])
   @@index([organizationId, eventType, eventTime])
   @@map("security_events")
+}
+
+/// Read-only pull of an identity provider's sign-in and admin logs (Okta
+/// System Log, Microsoft Entra ID via Graph) into security events.
+model IdpLogConnection {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @db.Uuid
+  /// okta | entra
+  provider        String
+  /// Non-secret settings: Okta domain and auth mode, Entra tenant and client id.
+  settings        Json
+  /// API token, OAuth private key or client secret, AES-256-GCM (lib/crypto).
+  secretEncrypted String
+  /// Where the next pull resumes (Okta `after`, Entra last time per stream).
+  cursor          Json?
+  enabled         Boolean   @default(true)
+  lastPullAt      DateTime?
+  /// ok | partial | rate_limited | error
+  lastStatus      String?
+  lastError       String?
+  lastCount       Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, provider])
+  @@map("idp_log_connections")
 }
 
 /// A detection rule written by the organization (built-in rules live in code).
@@ -1491,4 +1605,94 @@ model ReportSubscription {
 
   @@unique([userId])
   @@map("report_subscriptions")
+}
+
+/// Stripe webhook events already processed (cahier §9.5): Stripe retries and
+/// may deliver an event twice, so the event id is claimed before acting.
+model StripeEvent {
+  id             String   @id
+  type           String
+  organizationId String?  @db.Uuid
+  processedAt    DateTime @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@map("stripe_events")
+}
+
+enum CloudProvider {
+  aws
+  azure
+  gcp
+}
+
+/// Direct, read-only cloud connector (extension plateforme §4.5 phase C):
+/// AWS cross-account role + external id, Azure service principal with
+/// Reader, GCP service account with Viewer. Secrets (Azure client secret,
+/// GCP key) are AES-256-GCM encrypted (lib/crypto.ts) and never returned.
+model CloudConnection {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizationId  String        @db.Uuid
+  provider        CloudProvider
+  name            String
+  /// AWS account id, Azure subscription id or GCP project id.
+  accountId       String
+  /// Non-secret settings: role ARN + external id + regions (AWS), tenant + client id (Azure).
+  settings        Json
+  secretEncrypted String?
+  /// Repositories whose Terraform describes this account (IaC drift).
+  repositoryIds   String[]      @default([]) @db.Uuid
+  /// pending | ok | error
+  status          String        @default("pending")
+  lastTestAt      DateTime?
+  lastError       String?
+  lastSyncAt      DateTime?
+  /// Counts, warnings, partial flag of the last sync.
+  lastSync        Json?
+  /// Last normalized inventory (security attributes only), for drift.
+  inventory       Json?
+  createdById     String?       @db.Uuid
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, provider, accountId])
+  @@index([organizationId])
+  @@map("cloud_connections")
+}
+
+/// One third-party scanner run (ZAP, Prowler, Checkov, KICS) in the isolated
+/// scanner worker (extension plateforme §4.3 D, §4.5 B/C). Results go to the
+/// Vulnerability Hub through the existing parsers; this row is the trace:
+/// which image digest ran, on what, how long, and why it was skipped.
+/// No relation on purpose: the subject (target, repository, account) is
+/// referenced by id and checked against the organization at each run.
+model ScannerRun {
+  id               String    @id @default(uuid()) @db.Uuid
+  organizationId   String    @db.Uuid
+  /// zap | prowler | checkov | kics
+  tool             String
+  /// zap: baseline | active; prowler: aws | azure | gcp; iac: repository
+  mode             String
+  /// queued | running | done | skipped | failed
+  status           String    @default("queued")
+  /// Why a run was skipped or failed (no_docker_worker, no_cloud_connector…).
+  reason           String?
+  scanTargetId     String?   @db.Uuid
+  repositoryId     String?   @db.Uuid
+  repositoryScanId String?   @db.Uuid
+  approvalId       String?   @db.Uuid
+  /// repo:tag@sha256:… actually run.
+  image            String?
+  /// Counts only (findings, corroborated, created, fixed…): never raw output.
+  summary          Json?
+  requestedById    String?   @db.Uuid
+  createdAt        DateTime  @default(now())
+  startedAt        DateTime?
+  finishedAt       DateTime?
+
+  @@index([organizationId, createdAt])
+  @@map("scanner_runs")
 }

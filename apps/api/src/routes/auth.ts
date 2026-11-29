@@ -20,11 +20,14 @@ import {
   verifyEmailMessage,
 } from "../lib/email-templates.js";
 import { hashPassword, verifyPassword } from "../lib/password.js";
-import { encrypt, decrypt } from "../lib/crypto.js";
+import { openSecret, sealSecret } from "../lib/crypto.js";
 import { recordAudit } from "../lib/audit.js";
 import { notifySlack } from "../lib/notify.js";
 import {
+  LOGIN_CAPTCHA_AFTER,
+  LOGIN_IP_CAPTCHA_AFTER,
   RULES,
+  captchaRequired,
   clearThrottle,
   lockedFor,
   registerFailure,
@@ -32,6 +35,35 @@ import {
   tooManyAttempts,
 } from "../lib/throttle.js";
 import type { AppConfig } from "../config.js";
+import { verifyTurnstile } from "../lib/turnstile.js";
+
+/**
+ * The CAPTCHA threshold of CodeGate's own login: the operator organization's
+ * BruteForce policy for this endpoint (captchaAfter), else the §4.4 baseline.
+ * Cached a minute: it is read on every login attempt.
+ */
+const LOGIN_ENDPOINT = "/api/v1/auth/login";
+let thresholdCache: { value: number; at: number } | null = null;
+async function loginCaptchaThreshold(config: AppConfig): Promise<number> {
+  if (thresholdCache && Date.now() - thresholdCache.at < 60_000) return thresholdCache.value;
+  const orgId =
+    config.PLATFORM_ORG_ID ??
+    (await prisma.organization.findFirst({ orderBy: { createdAt: "asc" }, select: { id: true } }))?.id;
+  const policy = orgId
+    ? await prisma.bruteForcePolicy.findUnique({
+        where: { organizationId_endpoint: { organizationId: orgId, endpoint: LOGIN_ENDPOINT } },
+        select: { captchaAfter: true },
+      })
+    : null;
+  const value = policy?.captchaAfter ?? LOGIN_CAPTCHA_AFTER;
+  thresholdCache = { value, at: Date.now() };
+  return value;
+}
+
+/** For tests: forget the cached threshold after changing the policy. */
+export function resetLoginCaptchaCache() {
+  thresholdCache = null;
+}
 
 // Verified against when the email is unknown, so a missing account costs the
 // same argon2 time as a wrong password (no timing-based enumeration).
@@ -312,6 +344,37 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
     const retry = await lockedFor([accountKey, ipKey]);
     if (retry) return reply.code(429).header("retry-after", retry).send(tooManyAttempts(retry));
 
+    // CAPTCHA once the counters say so (env-gated). Checked before the
+    // password, so a bot without a solved challenge learns nothing.
+    const captcha =
+      config.TURNSTILE_SECRET_KEY && config.TURNSTILE_SITE_KEY
+        ? { provider: "turnstile" as const, siteKey: config.TURNSTILE_SITE_KEY }
+        : null;
+    const captchaChecks = async () => {
+      const threshold = await loginCaptchaThreshold(config);
+      return captchaRequired([
+        { key: accountKey, threshold, windowSeconds: RULES.loginAccount.windowSeconds },
+        { key: ipKey, threshold: LOGIN_IP_CAPTCHA_AFTER, windowSeconds: RULES.loginIp.windowSeconds },
+      ]);
+    };
+    if (captcha && (await captchaChecks())) {
+      if (!body.captchaToken) {
+        return reply.code(401).send({
+          error: "captcha_required",
+          message: "Vérification anti-robot requise après plusieurs échecs.",
+          captcha,
+        });
+      }
+      const check = await verifyTurnstile(config.TURNSTILE_SECRET_KEY!, body.captchaToken, req.ip);
+      if (!check.success) {
+        return reply.code(401).send({
+          error: "captcha_invalid",
+          message: "La vérification anti-robot a échoué. Réessayez.",
+          captcha,
+        });
+      }
+    }
+
     const user = await prisma.user.findUnique({ where: { email: body.email } });
     const passwordOk = user
       ? await verifyPassword(user.passwordHash, body.password)
@@ -323,6 +386,9 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
         registerFailure(ipKey, RULES.loginIp),
       ]);
       if (accountLocked && user) await reportLockout(user.organizationId, user.id, "password");
+      // Tell the page to show the widget for the next attempt. Same answer for
+      // a known and an unknown address: the counter is keyed on what was typed.
+      if (captcha && (await captchaChecks())) return reply.code(401).send({ ...INVALID_CREDENTIALS, captcha });
       return reply.code(401).send(INVALID_CREDENTIALS);
     }
     // Deprovisioned (SCIM-deactivated) users cannot sign in.
@@ -339,7 +405,7 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
       if (totpRetry) {
         return reply.code(429).header("retry-after", totpRetry).send(tooManyAttempts(totpRetry));
       }
-      const secret = decrypt(user.mfaSecret!, config.ENCRYPTION_KEY);
+      const secret = await openSecret(user.mfaSecret!, config.ENCRYPTION_KEY);
       if (!authenticator.verify({ token: body.totp, secret })) {
         if (await registerFailure(totpKey, RULES.totpAccount)) {
           await reportLockout(user.organizationId, user.id, "totp");
@@ -420,7 +486,7 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
       const secret = authenticator.generateSecret();
       await prisma.user.update({
         where: { id: req.principal.userId },
-        data: { mfaSecret: encrypt(secret, config.ENCRYPTION_KEY) },
+        data: { mfaSecret: await sealSecret(secret, config.ENCRYPTION_KEY) },
       });
       const user = await prisma.user.findUniqueOrThrow({
         where: { id: req.principal.userId },
@@ -447,7 +513,7 @@ export async function authRoutes(app: FastifyInstance, config: AppConfig) {
       const totpKey = throttleKey("totp:acct", user.id);
       const retry = await lockedFor([totpKey]);
       if (retry) return reply.code(429).header("retry-after", retry).send(tooManyAttempts(retry));
-      const secret = decrypt(user.mfaSecret, config.ENCRYPTION_KEY);
+      const secret = await openSecret(user.mfaSecret, config.ENCRYPTION_KEY);
       if (!authenticator.verify({ token: body.totp, secret })) {
         await registerFailure(totpKey, RULES.totpAccount);
         return reply.code(401).send({ error: "invalid_totp" });

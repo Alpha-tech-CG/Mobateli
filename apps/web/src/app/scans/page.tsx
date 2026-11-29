@@ -8,6 +8,7 @@ import { Card, PageHeader, btn, Notice, Th } from "@/components/ui";
 import { RiskBadge } from "@/components/risk-badge";
 import { ScanProgress } from "@/components/scan-progress";
 import type { RepositoryRow, ScanDetail, ScanRow } from "@/lib/types";
+import { scmLabel } from "@/lib/scm-label";
 
 const TRIGGER_LABEL: Record<ScanRow["trigger"], string> = {
   manual: "manuelle",
@@ -16,6 +17,7 @@ const TRIGGER_LABEL: Record<ScanRow["trigger"], string> = {
 };
 const ERRORS: Record<string, string> = {
   github_not_installed: "L'App GitHub n'a pas accès à ce dépôt : installez-la dessus depuis Intégrations.",
+  provider_scan_unsupported: "L'analyse de branche n'est pas encore disponible pour Bitbucket et Azure DevOps : leurs pull requests sont analysées.",
   gitlab_api_not_configured: "Ajoutez un jeton d'accès GitLab dans Intégrations pour analyser ce dépôt.",
   mfa_enrollment_required: "Activez d'abord la MFA (Sécurité du compte).",
 };
@@ -138,7 +140,8 @@ function Scans() {
                 >
                   {repos.map((r) => (
                     <option key={r.id} value={r.id} disabled={!r.scannable}>
-                      {r.name} ({r.provider} · {r.defaultBranch}){r.scannable ? "" : " — accès App manquant"}
+                      {r.name} ({scmLabel(r.provider)} · {r.defaultBranch})
+                      {r.scannable ? "" : r.provider === "github" ? " — accès App manquant" : " — analyse des pull requests uniquement"}
                     </option>
                   ))}
                 </select>

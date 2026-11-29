@@ -6,6 +6,8 @@ import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { useConfirm } from "@/components/confirm";
 import { Card, PageHeader, btn } from "@/components/ui";
+import { AzureDevopsCard, BitbucketCard } from "@/components/integrations/scm-cards";
+import { IdpLogsCard } from "@/components/idp-logs-card";
 
 export default function IntegrationsPage() {
   return (
@@ -71,6 +73,18 @@ function Integrations() {
       />
 
       <GithubCard />
+
+      <Card className="mb-6 max-w-xl p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Connecteurs cloud (AWS, Azure, GCP)</h2>
+            <p className="text-xs text-muted-foreground">Inventaire en lecture seule, constats de posture et dérive Terraform ↔ réel.</p>
+          </div>
+          <a href="/integrations/cloud" className={btn("secondary", "sm")}>
+            Configurer
+          </a>
+        </div>
+      </Card>
 
       <Card className="max-w-xl p-5">
         <div className="mb-4 flex items-center gap-3">
@@ -138,7 +152,10 @@ function Integrations() {
 
       <SlackCard />
       <GitlabCard />
+      <BitbucketCard />
+      <AzureDevopsCard />
       <JiraCard />
+      <IdpLogsCard />
       <ScimCard />
       <SamlCard />
     </div>

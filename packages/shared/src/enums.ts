@@ -16,7 +16,7 @@ export const ROLES = [
 ] as const;
 export type Role = (typeof ROLES)[number];
 
-export const SCM_PROVIDERS = ["github", "gitlab"] as const;
+export const SCM_PROVIDERS = ["github", "gitlab", "bitbucket", "azure_devops"] as const;
 export type ScmProvider = (typeof SCM_PROVIDERS)[number];
 
 /** Repository protection level — cf. cahier §6.1 */
@@ -116,8 +116,12 @@ export const ASSET_STATUSES = ["active", "inactive", "deleted", "quarantined"] a
 export type AssetStatus = (typeof ASSET_STATUSES)[number];
 
 /** Vulnerability Hub lifecycle (extension plateforme §4.6). */
-export const VULN_STATUSES = ["open", "in_progress", "fixed", "accepted", "false_positive"] as const;
+export const VULN_STATUSES = ["open", "in_progress", "fixed", "accepted", "false_positive", "mitigated"] as const;
 export type VulnStatus = (typeof VULN_STATUSES)[number];
+
+/** How well a hub entry is proven (same scale as the code findings). */
+export const VULN_ASSURANCES = ["verified", "likely", "uncertain", "information"] as const;
+export type VulnAssurance = (typeof VULN_ASSURANCES)[number];
 
 export const VULN_SOURCES = ["pr", "repo_scan", "infra", "backup", "web", "cloud"] as const;
 export type VulnSourceName = (typeof VULN_SOURCES)[number];

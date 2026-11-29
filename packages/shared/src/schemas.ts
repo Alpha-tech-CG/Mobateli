@@ -7,6 +7,7 @@ import {
   FINDING_STATUSES,
   ASSET_TYPES,
   ASSET_STATUSES,
+  VULN_ASSURANCES,
   VULN_STATUSES,
   VULN_SOURCES,
   API_KEY_SCOPES,
@@ -50,6 +51,8 @@ export const loginSchema = z.object({
     .string()
     .regex(/^\d{6}$/, "Code à 6 chiffres attendu")
     .optional(),
+  /** Cloudflare Turnstile token, required once the login asked for a CAPTCHA. */
+  captchaToken: z.string().min(1).max(2048).optional(),
 });
 export type LoginInput = z.infer<typeof loginSchema>;
 
@@ -165,6 +168,49 @@ export const connectSamlSchema = z.object({
 });
 export type ConnectSamlInput = z.infer<typeof connectSamlSchema>;
 
+/**
+ * Bitbucket Cloud (extension plateforme, Phase D). Either a workspace access
+ * token (scopes: repository, pullrequest:write) or an OAuth consumer of the
+ * workspace (client credentials, same permissions). Encrypted at rest.
+ */
+export const connectBitbucketSchema = z.discriminatedUnion("authType", [
+  z.object({
+    authType: z.literal("access_token"),
+    workspace: z.string().regex(/^[A-Za-z0-9_.-]{1,62}$/, "Identifiant de workspace invalide"),
+    accessToken: z.string().min(10).max(2000),
+  }),
+  z.object({
+    authType: z.literal("oauth_consumer"),
+    workspace: z.string().regex(/^[A-Za-z0-9_.-]{1,62}$/, "Identifiant de workspace invalide"),
+    consumerKey: z.string().min(5).max(200),
+    consumerSecret: z.string().min(10).max(500),
+  }),
+]);
+export type ConnectBitbucketInput = z.infer<typeof connectBitbucketSchema>;
+
+/**
+ * Azure DevOps Services (extension plateforme, Phase D). Either a PAT (scopes:
+ * Code read & write, Code status) or an Entra service principal added to the
+ * Azure DevOps organization. Only dev.azure.com is accepted: a fixed host
+ * means no request can be steered to an internal address.
+ */
+const azureOrganization = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,49}$/, "Nom d'organisation Azure DevOps invalide");
+export const connectAzureDevopsSchema = z.discriminatedUnion("authType", [
+  z.object({
+    authType: z.literal("pat"),
+    organization: azureOrganization,
+    pat: z.string().min(20).max(500),
+  }),
+  z.object({
+    authType: z.literal("service_principal"),
+    organization: azureOrganization,
+    tenantId: z.string().uuid(),
+    clientId: z.string().uuid(),
+    clientSecret: z.string().min(10).max(500),
+  }),
+]);
+export type ConnectAzureDevopsInput = z.infer<typeof connectAzureDevopsSchema>;
+
 export const connectGitlabApiSchema = z.object({
   baseUrl: z
     .string()
@@ -256,6 +302,14 @@ export const connectServerSchema = z.object({
   environment: z.enum(["production", "staging", "development"]).default("production"),
 });
 export type ConnectServerInput = z.infer<typeof connectServerSchema>;
+
+const packageScopeSchema = z.object({
+  distro: z.object({ id: z.string().max(40), versionId: z.string().max(40).nullable().optional() }).nullable(),
+  manager: z.enum(["dpkg", "apk", "rpm"]),
+  items: z
+    .array(z.object({ name: z.string().max(100), source: z.string().max(100), version: z.string().max(100) }))
+    .max(200),
+});
 
 /**
  * Facts collected by the read-only CodeGate agent on a server. `null` means
@@ -401,8 +455,26 @@ export const agentReportSchema = z.object({
     })
     .nullable()
     .optional(),
+  /**
+   * Installed versions of service packages (agent ≥ 2.1), read from the
+   * package database (dpkg status, apk installed, rpm) — never from banners.
+   */
+  packages: z
+    .object({
+      host: packageScopeSchema.nullable(),
+      containers: z
+        .array(packageScopeSchema.extend({ container: z.string().max(255), image: z.string().max(500) }))
+        .max(50),
+    })
+    .nullable()
+    .optional(),
 });
 export type AgentReport = z.infer<typeof agentReportSchema>;
+
+/** One authentication / Fail2ban event sent by the agent (--collect-logs, agent ≥ 2.1). */
+export const agentEventsSchema = z.object({
+  events: z.array(z.record(z.string(), z.unknown())).min(1).max(1000),
+});
 
 /** Accept a server finding as a known risk, or record the control mitigating it (P1-9). */
 export const serverRiskAcceptanceSchema = z.object({
@@ -445,20 +517,71 @@ export const createBruteForceTargetSchema = z.object({
 });
 export type CreateBruteForceTargetInput = z.infer<typeof createBruteForceTargetSchema>;
 
-export const BRUTEFORCE_TEST_TYPES = ["login_lockout", "account_enumeration"] as const;
+export const BRUTEFORCE_TEST_TYPES = [
+  "login_lockout",
+  "account_enumeration",
+  "otp",
+  "reset_password",
+  "distributed_attack",
+  "api_abuse",
+  "otp_expiry",
+] as const;
 
-export const runBruteForceTestSchema = z.object({
-  targetId: z.string().uuid(),
-  testType: z.enum(BRUTEFORCE_TEST_TYPES),
-  endpoint: endpointPath,
-  /** A dedicated test account — never a real user's (US03). */
-  testAccount: z.string().min(1).max(320),
-  emailField: z.string().min(1).max(50).default("email"),
-  passwordField: z.string().min(1).max(50).default("password"),
-  maxAttempts: z.number().int().min(1).max(20).default(12),
-  /** Mandatory acknowledgement when the target is a production environment. */
-  confirmProduction: z.boolean().default(false),
-});
+/** Headers the API abuse test may set: never ones that change routing or framing. */
+const authHeaderName = z
+  .string()
+  .regex(/^[A-Za-z0-9-]{1,50}$/, "Nom d'en-tête invalide")
+  .refine(
+    (h) => !["host", "content-length", "transfer-encoding", "connection", "x-forwarded-for", "forwarded", "x-real-ip"].includes(h.toLowerCase()),
+    "En-tête non autorisé",
+  );
+
+const fieldName = z.string().regex(/^[\w.-]{1,50}$/, "Nom de champ invalide");
+
+export const runBruteForceTestSchema = z
+  .object({
+    targetId: z.string().uuid(),
+    testType: z.enum(BRUTEFORCE_TEST_TYPES),
+    endpoint: endpointPath,
+    /** A dedicated test account — never a real user's (US03). */
+    testAccount: z.string().max(320).default(""),
+    emailField: fieldName.default("email"),
+    passwordField: fieldName.default("password"),
+    maxAttempts: z.number().int().min(1).max(20).default(12),
+    /** OTP: field of the code; empty account field = the endpoint does not take one. */
+    codeField: fieldName.default("code"),
+    otpAccountField: z.union([fieldName, z.literal("")]).default("email"),
+    /** OTP: a fresh valid code, to check it cannot be used twice. Never stored. */
+    validCode: z.string().regex(/^[A-Za-z0-9]{4,12}$/, "Code invalide").optional(),
+    /** OTP: constant fields the endpoint needs (challenge id…). Never stored. */
+    extraFields: z.record(fieldName, z.string().max(500)).refine((r) => Object.keys(r).length <= 5, "5 champs au plus").default({}),
+    /** Reset: endpoint that sets the new password, and an already used token. Never stored. */
+    confirmEndpoint: endpointPath.optional(),
+    tokenField: fieldName.default("token"),
+    usedToken: z.string().min(8).max(500).optional(),
+    /** Distributed attack: identities to rotate over (User-Agent, and X-Forwarded-For if trusted). */
+    identities: z.number().int().min(2).max(8).default(4),
+    /**
+     * Distributed attack: the target sits behind a proxy that trusts
+     * X-Forwarded-For. Only then is that header rotated (else it would be
+     * ignored, or worse, spoof an address the target logs as real).
+     */
+    trustForwardedFor: z.boolean().default(false),
+    /** API abuse: method, burst size (capped, paced), and the key header. Values never stored. */
+    apiMethod: z.enum(["GET", "POST"]).default("GET"),
+    burst: z.number().int().min(10).max(150).default(120),
+    authHeader: authHeaderName.optional(),
+    authValue: z.string().min(1).max(2000).optional(),
+    secondAuthValue: z.string().min(1).max(2000).optional(),
+    /** OTP expiry: wait before submitting the never used valid code (≤ 10 min, background job). */
+    expiryDelaySeconds: z.number().int().min(30).max(600).default(300),
+    /** Mandatory acknowledgement when the target is a production environment. */
+    confirmProduction: z.boolean().default(false),
+  })
+  .refine((v) => !v.usedToken || v.confirmEndpoint, { path: ["confirmEndpoint"], message: "Endpoint de confirmation requis avec un jeton" })
+  .refine((v) => v.testType === "api_abuse" || v.testAccount.trim().length > 0, { path: ["testAccount"], message: "Compte de test requis" })
+  .refine((v) => v.testType !== "otp_expiry" || v.validCode, { path: ["validCode"], message: "Code valide, jamais utilisé, requis" })
+  .refine((v) => !(v.authValue || v.secondAuthValue) || v.authHeader, { path: ["authHeader"], message: "Nom de l'en-tête requis avec une clé" });
 export type RunBruteForceTestInput = z.infer<typeof runBruteForceTestSchema>;
 
 // ─── Backup Shield (extension §5) ─────────────────────────
@@ -584,6 +707,10 @@ export const vulnerabilitiesQuerySchema = z.object({
   status: z.union([z.enum(VULN_STATUSES), z.enum(["active", "all"])]).default("active"),
   severity: z.enum(SEVERITIES).optional(),
   source: z.enum(VULN_SOURCES).optional(),
+  /** Asset environment; "production" includes assets without one. */
+  environment: z.enum(["production", "staging", "development"]).optional(),
+  /** Proof level, or "to_confirm" = high/critical not verified. */
+  assurance: z.union([z.enum(VULN_ASSURANCES), z.literal("to_confirm")]).optional(),
   assetId: z.string().uuid().optional(),
   assigneeId: z.union([z.string().uuid(), z.literal("me"), z.literal("none")]).optional(),
   team: team.optional(),
@@ -597,7 +724,7 @@ export type VulnerabilitiesQuery = z.infer<typeof vulnerabilitiesQuerySchema>;
 export const updateVulnerabilitySchema = z
   .object({
     status: z.enum(VULN_STATUSES),
-    /** Required for accepted / false_positive — kept in the audit trail. */
+    /** Required for accepted / false_positive / mitigated — kept in the audit trail. */
     reason: z.string().trim().min(3).max(500),
     /** Code alerts: why it is a false positive (same categories as the findings triage). */
     category: z.enum(FALSE_POSITIVE_CATEGORIES_HUB),
@@ -610,6 +737,18 @@ export const updateVulnerabilitySchema = z
   .partial()
   .refine((v) => Object.keys(v).length > 0, { message: "empty_update" });
 export type UpdateVulnerabilityInput = z.infer<typeof updateVulnerabilitySchema>;
+
+/**
+ * A person's validation of a hub entry: `confirmed` (reproduced and checked:
+ * proof level verified, confidence 100) or `needs_review` (not enough proof:
+ * uncertain). The decision stands over later analyses; the note says how it
+ * was checked.
+ */
+export const validateVulnerabilitySchema = z.object({
+  decision: z.enum(["confirmed", "needs_review"]),
+  note: z.string().trim().min(3).max(500),
+});
+export type ValidateVulnerabilityInput = z.infer<typeof validateVulnerabilitySchema>;
 
 export const bulkVulnerabilitySchema = z.object({
   ids: z.array(z.string().uuid()).min(1).max(200),
@@ -821,10 +960,46 @@ export type OidcConnectionInput = z.infer<typeof oidcConnectionSchema>;
 // ─── Detect & Respond, Compliance, cloud import, executive (phase C) ──────
 
 export const ingestEventsSchema = z.object({
-  /** codegate (our format), cloudtrail ({ Records: [...] }) or ecs (Elastic Common Schema). */
-  format: z.enum(["codegate", "cloudtrail", "ecs"]).default("codegate"),
+  /**
+   * codegate (our format), cloudtrail ({ Records: [...] }), ecs (Elastic
+   * Common Schema), okta (System Log events), entra_signin / entra_audit
+   * (Microsoft Graph signIns / directoryAudits, array or { value: [...] }).
+   */
+  format: z.enum(["codegate", "cloudtrail", "ecs", "okta", "entra_signin", "entra_audit"]).default("codegate"),
   payload: z.unknown(),
 });
+
+// ── Identity-provider log connectors (Okta, Entra ID) ──
+/** Okta-hosted org domains only: the pull never reaches an arbitrary host. */
+export const OKTA_DOMAIN = /^[a-z0-9][a-z0-9-]{0,62}\.(okta|oktapreview|okta-emea|okta-gov|okta-mil)\.com$/;
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const connectOktaLogsSchema = z.discriminatedUnion("authMode", [
+  z.object({
+    authMode: z.literal("api_token"),
+    domain: z.string().trim().toLowerCase().regex(OKTA_DOMAIN, "Domaine Okta attendu (<org>.okta.com)"),
+    /** SSWS token of a read-only admin (encrypted at rest). */
+    apiToken: z.string().trim().min(20).max(200),
+  }),
+  z.object({
+    authMode: z.literal("oauth"),
+    domain: z.string().trim().toLowerCase().regex(OKTA_DOMAIN, "Domaine Okta attendu (<org>.okta.com)"),
+    /** API service app granted only okta.logs.read. */
+    clientId: z.string().trim().min(10).max(100),
+    /** PKCS#8 PEM private key whose public JWK is registered on the app. */
+    privateKey: z.string().trim().min(100).max(10_000).refine((v) => v.includes("PRIVATE KEY"), "Clé privée PEM attendue"),
+    keyId: z.string().trim().max(100).optional(),
+  }),
+]);
+export type ConnectOktaLogsInput = z.infer<typeof connectOktaLogsSchema>;
+
+export const connectEntraLogsSchema = z.object({
+  tenantId: z.string().trim().regex(GUID, "Identifiant de locataire (GUID) attendu"),
+  clientId: z.string().trim().regex(GUID, "Identifiant d'application (GUID) attendu"),
+  /** Client secret of an app granted AuditLog.Read.All (encrypted at rest). */
+  clientSecret: z.string().trim().min(10).max(200),
+});
+export type ConnectEntraLogsInput = z.infer<typeof connectEntraLogsSchema>;
 
 const groupField = z.enum(["sourceIp", "userRef", "hostRef", "destinationIp"]);
 const eventMatch = z
@@ -938,4 +1113,44 @@ export const reportSubscriptionSchema = z.object({ frequency: z.enum(["weekly", 
 export const memberScopeSchema = z.object({
   /** ABAC: teams this member is limited to; empty = every team. */
   scopeTeams: z.array(z.string().trim().min(1).max(100)).max(20),
+});
+
+// ─── Cloud connectors (read-only) and IaC drift ───────────────────────────
+
+const cloudName = z.string().trim().min(1).max(100);
+export const awsRegionSchema = z.string().regex(/^[a-z]{2}(-gov)?-[a-z]+-\d$/, "région AWS invalide");
+
+export const cloudConnectionCreateSchema = z.discriminatedUnion("provider", [
+  z.object({
+    provider: z.literal("aws"),
+    name: cloudName,
+    accountId: z.string().regex(/^\d{12}$/, "identifiant de compte AWS : 12 chiffres"),
+    roleArn: z.string().regex(/^arn:aws(-[a-z]+)?:iam::\d{12}:role\/[\w+=,.@\/-]{1,512}$/, "ARN de rôle IAM invalide"),
+    regions: z.array(awsRegionSchema).min(1).max(6).default(["eu-west-3"]),
+  }),
+  z.object({
+    provider: z.literal("azure"),
+    name: cloudName,
+    subscriptionId: z.guid(),
+    tenantId: z.guid(),
+    clientId: z.guid(),
+    clientSecret: z.string().min(8).max(512),
+  }),
+  z.object({
+    provider: z.literal("gcp"),
+    name: cloudName,
+    projectId: z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, "identifiant de projet GCP invalide"),
+    /** Service account key file (JSON). */
+    serviceAccountKey: z.string().min(50).max(20_000),
+  }),
+]);
+
+export const cloudConnectionUpdateSchema = z.object({
+  name: cloudName.optional(),
+  /** Repositories whose Terraform describes this account. */
+  repositoryIds: z.array(z.uuid()).max(50).optional(),
+  regions: z.array(awsRegionSchema).min(1).max(6).optional(),
+  /** Rotation of the stored secret (Azure client secret, GCP key). */
+  clientSecret: z.string().min(8).max(512).optional(),
+  serviceAccountKey: z.string().min(50).max(20_000).optional(),
 });

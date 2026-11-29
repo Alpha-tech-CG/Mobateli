@@ -14,6 +14,10 @@ import { extractTarGz } from "./repo-archive.js";
 import { repositoryAsset } from "./assets.js";
 import { syncSafely, syncVulnerabilities } from "./vuln-hub.js";
 import { fromCodeAnalysis } from "../analysis/vuln-sources.js";
+import { terraformResources } from "../analysis/terraform.js";
+import { declaredResources } from "../analysis/iac-drift.js";
+import { requestScannerRun } from "./scanner-worker/requests.js";
+import { workerCapability } from "./scanner-worker/sandbox.js";
 
 /**
  * Analysis of a repository's existing code (default branch), on demand or
@@ -30,7 +34,7 @@ async function setPhase(id: string, phase: ScanPhase, extra: Prisma.RepositorySc
   await prisma.repositoryScan.update({ where: { id }, data: { phase, ...extra } });
 }
 
-interface Snapshot {
+export interface Snapshot {
   archive: Buffer;
   ref: string;
   sha: string | null;
@@ -52,6 +56,27 @@ async function gitlabSnapshot(organizationId: string, key: string, projectId: st
   const commit = await api.request<{ id: string }>(`/projects/${id}/repository/commits/${encodeURIComponent(ref)}`);
   const archive = await api.raw(`/projects/${id}/repository/archive.tar.gz?sha=${commit.id}`);
   return { archive, ref, sha: commit.id };
+}
+
+/**
+ * Download a repository snapshot at a ref (branch or commit). Shared with the
+ * scanner worker, which re-reads the exact commit a scan analysed.
+ */
+export async function fetchSnapshot(
+  config: AppConfig,
+  repo: { provider: string; installationId: bigint | number | null; name: string; organizationId: string; externalId: string },
+  ref: string,
+): Promise<Snapshot> {
+  if (repo.provider === "github") {
+    if (repo.installationId == null) throw new Error("github_not_installed");
+    return githubSnapshot(config, Number(repo.installationId), repo.name, ref);
+  }
+  if (repo.provider === "gitlab") {
+    return gitlabSnapshot(repo.organizationId, config.ENCRYPTION_KEY, repo.externalId, ref);
+  }
+  // Bitbucket / Azure DevOps: pull requests are analysed; whole-branch
+  // snapshots are not wired yet (the UI marks these repos not scannable).
+  throw new Error("provider_scan_unsupported");
 }
 
 /** Create a scan record (or return the one already running) for a repository. */
@@ -94,13 +119,7 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
   try {
     await setPhase(scanId, "download", { status: "running" });
     const ref = repo.defaultBranch || "main";
-    let snapshot: Snapshot;
-    if (repo.provider === "github") {
-      if (repo.installationId == null) throw new Error("github_not_installed");
-      snapshot = await githubSnapshot(config, Number(repo.installationId), repo.name, ref);
-    } else {
-      snapshot = await gitlabSnapshot(repo.organizationId, config.ENCRYPTION_KEY, repo.externalId, ref);
-    }
+    const snapshot = await fetchSnapshot(config, repo, ref);
 
     await setPhase(scanId, "extract", { ref: snapshot.ref, commitSha: snapshot.sha });
     const { files, lockfiles, skipped, truncated } = extractTarGz(snapshot.archive);
@@ -146,6 +165,13 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
       engine: base.engine,
       fragility: architecture ? { score: architecture.fragility.score, grade: architecture.fragility.grade } : null,
     };
+    // IaC drift: what the Terraform declares (addresses and security attributes, no code).
+    let terraform: ReturnType<typeof declaredResources> = [];
+    try {
+      terraform = declaredResources(terraformResources(files)).slice(0, 2000);
+    } catch {
+      terraform = [];
+    }
     const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 } as const;
     const findings = [...base.findings].sort((a, b) => order[a.severity] - order[b.severity]);
 
@@ -163,6 +189,7 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
           dependencies: dependencies.filter((d) => d.riskLevel !== "low"),
           suppressed: base.suppressed.length,
           architecture,
+          iac: { terraform },
         } as unknown as Prisma.InputJsonValue,
         finishedAt: new Date(),
       },
@@ -180,6 +207,12 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
         ),
       });
     });
+    // Checkov / KICS in the scanner worker, when this deployment has one and
+    // the snapshot holds IaC: corroborates the in-house IaC rules, adds the rest.
+    const hasIac = files.some((f) => /\.tf$/i.test(f.path)) || base.findings.some((f) => /^(IAC|K8S)_/.test(f.ruleId ?? ""));
+    if (hasIac && workerCapability(config).ok) {
+      await requestScannerRun(config, { organizationId: repo.organizationId, tool: config.SCANNER_IAC_TOOL, mode: "repository", repositoryId: repo.id, repositoryScanId: scanId }).catch(() => undefined);
+    }
     await recordAudit({
       organizationId: repo.organizationId,
       actorType: scan.requestedById ? "user" : "system",

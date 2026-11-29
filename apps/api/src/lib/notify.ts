@@ -1,5 +1,5 @@
 import { prisma } from "@codegate/db";
-import { decrypt } from "./crypto.js";
+import { openSecret } from "./crypto.js";
 import { sendSlackAlert, type AlertInput } from "./slack.js";
 
 /**
@@ -14,7 +14,7 @@ export async function notifySlack(
   try {
     const conn = await prisma.slackConnection.findUnique({ where: { organizationId } });
     if (!conn) return;
-    await sendSlackAlert(decrypt(conn.webhookUrlEncrypted, encryptionKey), alert);
+    await sendSlackAlert(await openSecret(conn.webhookUrlEncrypted, encryptionKey), alert);
   } catch {
     /* swallow — alerting is non-critical */
   }

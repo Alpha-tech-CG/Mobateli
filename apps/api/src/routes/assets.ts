@@ -139,7 +139,7 @@ export async function assetRoutes(app: FastifyInstance) {
           data: { team: body.team ?? null },
         });
       }
-      if (changed.some((k) => k === "criticality" || k === "sensitiveData" || k === "internetFacing")) {
+      if (changed.some((k) => k === "criticality" || k === "sensitiveData" || k === "internetFacing" || k === "environment")) {
         await recomputePriorities({ assetId: id });
       }
 

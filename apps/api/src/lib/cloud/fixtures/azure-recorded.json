@@ -1,0 +1,16 @@
+{
+  "_comment": "Shapes recorded from @azure/arm-* list responses (subscription 00000000-0000-0000-0000-000000000001).",
+  "virtualMachines": [{ "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-app", "name": "vm-app", "location": "francecentral" }],
+  "storageAccounts": [
+    { "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Storage/storageAccounts/acmedata", "name": "acmedata", "location": "francecentral", "allowBlobPublicAccess": true, "encryption": { "services": { "blob": { "enabled": true } } } }
+  ],
+  "blobServiceProperties": { "acmedata": { "isVersioningEnabled": false } },
+  "networkSecurityGroups": [
+    { "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Network/networkSecurityGroups/nsg-app", "name": "nsg-app", "location": "francecentral", "securityRules": [
+      { "name": "rdp", "direction": "Inbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "Internet", "destinationPortRange": "3389" },
+      { "name": "https", "direction": "Inbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "*", "destinationPortRanges": ["443"] },
+      { "name": "deny", "direction": "Inbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "destinationPortRange": "*" }
+    ] }
+  ],
+  "sqlServers": [{ "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Sql/servers/sql-app", "name": "sql-app", "location": "francecentral", "publicNetworkAccess": "Enabled" }]
+}

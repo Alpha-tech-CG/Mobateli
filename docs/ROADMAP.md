@@ -55,9 +55,11 @@ Avancement par rapport au plan Phase 1 du cahier des charges §14.
 - [x] Analyse des PR sans Redis (`ANALYSIS_MODE=inline`, idempotence en base)
 - [x] **Infra Shield** : agent VPS en lecture seule, règles ports/SSH/firewall/Docker/mises à jour, score, page Serveurs
 - [x] **BruteForce Shield** : verrouillage progressif compte + IP sur l'auth CodeGate, politiques, cibles vérifiées, tests login / énumération
-- [ ] BruteForce Shield (suite) : tests OTP et reset password, CAPTCHA après N échecs
+- [x] BruteForce Shield (suite) : test OTP (codes faux tolérés avant blocage ou invalidation, réutilisation d'un code valide) et test de réinitialisation (limite des demandes, énumération, jeton déjà utilisé, entropie du jeton) ; bac à sable local vulnérable / durci dans les tests
+- [ ] BruteForce Shield (reste) : CAPTCHA après N échecs, expiration de l'OTP mesurée, simulation d'attaque distribuée, abus d'API
 - [x] **Backup Shield** : déclaration des exécutions, chiffrement / SHA-256 / rétention / immutabilité, revérification d'intégrité, restauration PostgreSQL isolée, score de récupération, découverte dans l'agent
-- [ ] Backup Shield (suite) : restauration MySQL / MongoDB, alerte proactive « sauvegarde manquante » (cron), lecture directe des réglages S3 Object Lock
+- [x] Backup Shield (suite) : restauration isolée MySQL / MariaDB (`mysqldump`, avec ou sans `--databases`) et MongoDB (`mongodump --archive`, avec ou sans `--gzip`), agent 1.1.0 ; alerte « sauvegarde manquante » (maintenance quotidienne, étape 9)
+- [x] Backup Shield : lecture directe sur le bucket (AWS CLI, S3 compatibles via `--s3-endpoint`) d'Object Lock, de la rétention par défaut et du versioning, qui l'emportent sur les valeurs déclarées ; mode GOVERNANCE et Object Lock sans rétention par défaut signalés (agent 1.2.0)
 - [x] Écran « Connecter GitHub » (installation, choix des dépôts, révocation) — reste : créer l'App GitHub et renseigner ses clés en production
 - [x] Faux positifs mémorisés (US02), vulnérabilités connues OSV + paquets inexistants (US04), prompt injection (§10.5)
 - [x] Sessions de 12 h, MFA obligatoire pour owner/admin (§10.2), page Sécurité du compte
@@ -104,7 +106,7 @@ Détail : [`cahier-extension-plateforme-cybersecurite.md`](cahier-extension-plat
   - [x] Rôle `devops`, SSO OpenID Connect (PKCE, ID token vérifié sans dépendance tierce) ; page SSO
   - [ ] CVE des versions de services exposés : l'agent ne remonte pas encore les versions (évolution de l'agent nécessaire)
   - [ ] Checkov / KICS en worker pour aller au-delà des règles maison (nécessite les binaires dans l'image worker)
-  - [ ] Documents OpenAPI au format YAML (pas de parseur YAML dans l'API aujourd'hui)
+  - [x] Documents OpenAPI au format YAML (bibliothèque `yaml`, schéma core : alias limités, clés dupliquées refusées, tags jamais construits)
   - [ ] Tests d'intégration Web Shield / OIDC sur base réelle
 - [x] **Phase C — Cloud, conformité, détection** (migration `20261128140000_detection_compliance_executive`)
   - [x] Compliance Center : catalogue versionné ISO 27001, CIS Controls v8, NIS2, RGPD art. 32, PCI DSS v4, OWASP ASVS L1 ; mesure par le hub, par signaux et par attestation avec preuve et revue ; page Conformité

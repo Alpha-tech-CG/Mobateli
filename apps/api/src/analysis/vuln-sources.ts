@@ -4,6 +4,8 @@ import type { Severity } from "@codegate/shared";
 import type { DependencyResult, FindingResult, SecretResult } from "./types.js";
 import type { InfraFinding } from "./infra.js";
 import type { BackupCheck } from "./backup.js";
+import { dependencyAssurance, findingAssurance, secretAssurance, type Assurance } from "./assurance.js";
+import type { ProofKind } from "./vuln-assurance.js";
 
 /**
  * Adapters from each module's findings to the Vulnerability Hub's common
@@ -31,6 +33,16 @@ export interface VulnInput {
   sourceRef: Record<string, unknown>;
   /** A human verdict already recorded in the module (suppression, acceptance). */
   initialStatus?: "false_positive" | "accepted";
+  /** Proof level computed by the module (code findings). */
+  assurance?: Assurance;
+  /** How the module established it (see vuln-assurance.ts). */
+  proof?: ProofKind;
+  /** A command or request lets anyone check it. */
+  reproducible?: boolean;
+  /** Rests only on a declared version. */
+  versionOnly?: boolean;
+  /** Reported by a second, independent engine. */
+  corroborated?: boolean;
 }
 
 export function vulnFingerprint(p: {
@@ -118,7 +130,15 @@ export function fromCodeAnalysis(
       owaspRef: f.owasp ?? refs?.owasp ?? null,
       evidence: f.line != null ? `ligne ${f.line}` : null,
       remediation: f.remediation ?? null,
-      sourceRef: { ...ref, findingFingerprint: f.fingerprint ?? null, filePath: f.filePath ?? null, line: f.line ?? null },
+      sourceRef: {
+        ...ref,
+        findingFingerprint: f.fingerprint ?? null,
+        filePath: f.filePath ?? null,
+        line: f.line ?? null,
+        ...(f.corroboratedBy?.length ? { corroboratedBy: f.corroboratedBy } : {}),
+      },
+      assurance: findingAssurance(f),
+      ...(f.corroboratedBy?.length ? { corroborated: true } : {}),
       ...(initialStatus ? { initialStatus } : {}),
     };
   };
@@ -141,6 +161,7 @@ export function fromCodeAnalysis(
       evidence: s.maskedPreview,
       remediation: "Révoquez le secret chez le fournisseur, remplacez-le, puis retirez-le du code et de l'historique.",
       sourceRef: { ...ref, location: s.location },
+      assurance: secretAssurance(s),
     });
   }
 
@@ -174,7 +195,8 @@ export function fromCodeAnalysis(
           : "Aucune version corrigée connue : remplacez la dépendance ou isolez son usage."
         : (d.reason ?? "Vérifiez la légitimité du paquet avant de l'utiliser."),
       fixAvailable: fixAvailable ?? null,
-      sourceRef: { ...ref, ecosystem: d.ecosystem, name: d.name, version: d.version, trustScore: d.trustScore, fixedVersion: vulnerable ? fixVersionFor(known) : null },
+      sourceRef: { ...ref, ecosystem: d.ecosystem, name: d.name, version: d.version, trustScore: d.trustScore, fixedVersion: vulnerable ? fixVersionFor(known, d.ecosystem) : null },
+      assurance: dependencyAssurance(d),
     });
   }
   return items;
@@ -182,7 +204,7 @@ export function fromCodeAnalysis(
 
 /** Infra Shield findings of one server report → hub items. */
 export function fromInfra(
-  findings: Pick<InfraFinding, "category" | "checkId" | "severity" | "title" | "detail" | "recommendation" | "evidence" | "exposure">[],
+  findings: (Pick<InfraFinding, "category" | "checkId" | "severity" | "title" | "detail" | "recommendation" | "evidence" | "exposure"> & { verifyCommand?: string | null | undefined })[],
   accepted: ReadonlySet<string>,
   ref: Record<string, unknown>,
 ): VulnInput[] {
@@ -199,7 +221,10 @@ export function fromInfra(
       evidence: f.evidence ?? f.detail,
       remediation: f.recommendation,
       exposure: f.exposure ?? null,
-      sourceRef: { ...ref, checkId: f.checkId },
+      sourceRef: { ...ref, checkId: f.checkId, ...(f.verifyCommand ? { verifyCommand: f.verifyCommand } : {}) },
+      // The agent read it on the host; with its own evidence it is observed.
+      proof: f.evidence ? ("observed" as const) : ("indicated" as const),
+      reproducible: !!f.verifyCommand,
       ...(accepted.has(f.checkId) ? { initialStatus: "accepted" as const } : {}),
     }));
 }
@@ -217,5 +242,6 @@ export function fromBackup(checks: BackupCheck[], ref: Record<string, unknown>):
       evidence: c.detail,
       remediation: c.recommendation,
       sourceRef: { ...ref, checkId: c.id },
+      proof: "observed" as const,
     }));
 }

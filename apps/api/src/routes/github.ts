@@ -3,6 +3,7 @@ import { prisma } from "@codegate/db";
 import { linkGithubSchema } from "@codegate/shared";
 import type { AppConfig } from "../config.js";
 import { recordAudit } from "../lib/audit.js";
+import { repositoryAllowed } from "../lib/billing/billing.js";
 import { getGithubApp, getGithubSettings, getInstallationOctokit } from "../lib/github.js";
 import { exchangeOAuthCode, findUserInstallation } from "../lib/github-connect.js";
 import { createScan } from "../lib/repo-scan.js";
@@ -134,6 +135,8 @@ export async function githubRoutes(app: FastifyInstance, config: AppConfig) {
 
       // Import the repositories the user granted (US01: "il choisit les dépôts").
       let imported = 0;
+      // Repositories beyond the plan's limit are not imported (shown to the user).
+      let skippedForPlan = 0;
       try {
         const octokit = await getInstallationOctokit(config, body.installationId);
         const repos: { id: number; full_name: string; default_branch?: string }[] = [];
@@ -146,6 +149,10 @@ export async function githubRoutes(app: FastifyInstance, config: AppConfig) {
           if (data.repositories.length < 100) break;
         }
         for (const repo of repos) {
+          if (!(await repositoryAllowed(app.billing, req.principal.organizationId, "github", String(repo.id)))) {
+            skippedForPlan++;
+            continue;
+          }
           await prisma.repository.upsert({
             where: { provider_externalId: { provider: "github", externalId: String(repo.id) } },
             create: {
@@ -194,7 +201,7 @@ export async function githubRoutes(app: FastifyInstance, config: AppConfig) {
         resourceId: req.principal.organizationId,
         metadata: { installationId: body.installationId, accountLogin, repositories: imported },
       });
-      return reply.code(201).send({ accountLogin, repositories: imported, scansStarted: fresh.length });
+      return reply.code(201).send({ accountLogin, repositories: imported, skippedForPlan, scansStarted: fresh.length });
     },
   );
 
