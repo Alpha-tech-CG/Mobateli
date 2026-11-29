@@ -9,7 +9,7 @@ import { collectGcp, gcpWorldRules, parseServiceAccountKey, type GcpApi } from "
 import { evaluateInventory } from "../../analysis/cloud-posture.js";
 
 // Recorded provider responses replayed by mocked SDK clients: no cloud account is ever called.
-const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as Record<string, unknown>;
+const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const NOW = new Date("2026-11-29T00:00:00Z");
 const noSleep = async () => {};
 const budget = (over: Partial<CallBudget["limits"]> = {}) => new CallBudget({ maxCalls: 1500, minIntervalMs: 0, maxResources: 2000, maxPages: 20, ...over }, noSleep);
@@ -107,7 +107,7 @@ test("aws: the role session is pinned to the external id and a read-only session
   const sts: Sender = {
     async send(c: unknown) {
       assert.ok(c instanceof AssumeRoleCommand);
-      input = c.input as Record<string, unknown>;
+      input = c.input as unknown as Record<string, unknown>;
       return { Credentials: { AccessKeyId: "ASIA", SecretAccessKey: "s", SessionToken: "t" }, AssumedRoleUser: { Arn: "arn:aws:sts::111122223333:assumed-role/CodeGate/codegate-readonly" } };
     },
   };
@@ -124,7 +124,7 @@ async function* iter<T>(items: T[]) {
 }
 
 test("azure: Reader inventory — public storage, RDP open to Internet, public SQL server", async () => {
-  const rec = fixture("azure-recorded.json") as Record<string, never>;
+  const rec = fixture("azure-recorded.json");
   const clients: AzureClients = {
     virtualMachines: () => iter(rec.virtualMachines),
     storageAccounts: () => iter(rec.storageAccounts),
@@ -163,7 +163,7 @@ test("azure: an iterator that fails mid-way marks the inventory partial", async 
 });
 
 test("gcp: Viewer inventory — paginated buckets, allUsers binding, world-open firewall and Cloud SQL", async () => {
-  const rec = fixture("gcp-recorded.json") as Record<string, never>;
+  const rec = fixture("gcp-recorded.json");
   const pages = rec.buckets as { items: never[]; nextPageToken?: string }[];
   const api: GcpApi = {
     instances: () => iter(rec.instances),
