@@ -33,6 +33,7 @@ import { assetRoutes } from "./routes/assets.js";
 import { vulnerabilityRoutes } from "./routes/vulnerabilities.js";
 import { apiKeyRoutes } from "./routes/api-keys.js";
 import { scanTargetRoutes } from "./routes/scan-targets.js";
+import { scannerRunRoutes } from "./routes/scanner-runs.js";
 import { oidcRoutes } from "./routes/oidc.js";
 import { detectionRoutes } from "./routes/detection.js";
 import { complianceRoutes } from "./routes/compliance.js";
@@ -121,6 +122,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(assetRoutes);
   await app.register(apiKeyRoutes);
   await app.register(async (instance) => scanTargetRoutes(instance, config));
+  await app.register(async (instance) => scannerRunRoutes(instance, config));
   await app.register(complianceRoutes);
   await app.register(async (instance) => {
     await detectionRoutes(instance, config);

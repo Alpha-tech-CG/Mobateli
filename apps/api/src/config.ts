@@ -15,6 +15,14 @@ const envSchema = z.object({
   // "inline": no Redis — analysis runs in the API process after the webhook is
   // acknowledged, and delivery idempotence lives in Postgres (serverless).
   ANALYSIS_MODE: z.enum(["queue", "inline"]).default("queue"),
+  // Third-party scanners (ZAP, Prowler, Checkov / KICS) in throwaway Docker
+  // containers, run by the worker process only. "none" (default, and always
+  // on serverless): runs are recorded as skipped.
+  SCANNER_WORKER: z.enum(["none", "docker"]).default("none"),
+  SCANNER_IAC_TOOL: z.enum(["checkov", "kics"]).default("checkov"),
+  // Optional operator-provided Docker networks with egress filtering.
+  SCANNER_ZAP_NETWORK: z.string().regex(/^[\w.-]+$/).optional(),
+  SCANNER_PROWLER_NETWORK: z.string().regex(/^[\w.-]+$/).optional(),
 
   // ─── GitHub App ───────────────────────────────────────
   // Optional so the API boots in dev without a configured App. The webhook
