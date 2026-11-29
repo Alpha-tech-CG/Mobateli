@@ -191,7 +191,8 @@ test("gcp: Viewer inventory — paginated buckets, allUsers binding, world-open 
 });
 
 test("gcp: service account key validation keeps only what is needed", () => {
-  const key = JSON.stringify({ type: "service_account", project_id: "acme-prod", client_email: "cg@acme-prod.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----\n", client_id: "1", auth_uri: "x" });
+  // Fake key for the shape check: not a real private key.
+  const key = JSON.stringify({ type: "service_account", project_id: "acme-prod", client_email: "cg@acme-prod.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----\n", client_id: "1", auth_uri: "x" }); // nosemgrep: generic.secrets.security.detected-google-gcm-service-account.detected-google-gcm-service-account
   const k = parseServiceAccountKey(key)!;
   assert.equal(k.project_id, "acme-prod");
   assert.ok(!("client_id" in k));

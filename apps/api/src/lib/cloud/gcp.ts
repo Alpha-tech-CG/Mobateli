@@ -54,7 +54,8 @@ export interface GcpApi {
 }
 
 export interface GcpServiceAccountKey {
-  type: "service_account";
+  // Key-file shape check: the type literal, not a key (the key itself is a parameter).
+  type: "service_account"; // nosemgrep: generic.secrets.security.detected-google-gcm-service-account.detected-google-gcm-service-account
   project_id: string;
   client_email: string;
   private_key: string;
@@ -68,7 +69,8 @@ export function parseServiceAccountKey(raw: string): GcpServiceAccountKey | null
     const k = JSON.parse(raw) as Partial<GcpServiceAccountKey>;
     if (k.type !== "service_account" || typeof k.client_email !== "string" || typeof k.private_key !== "string" || typeof k.project_id !== "string") return null;
     if (!/-----BEGIN PRIVATE KEY-----/.test(k.private_key)) return null;
-    return { type: "service_account", project_id: k.project_id, client_email: k.client_email, private_key: k.private_key, ...(k.private_key_id ? { private_key_id: k.private_key_id } : {}), ...(k.token_uri ? { token_uri: k.token_uri } : {}) };
+    // Key-file shape check: the type literal, not a key (the key itself is a parameter).
+    return { type: "service_account", project_id: k.project_id, client_email: k.client_email, private_key: k.private_key, ...(k.private_key_id ? { private_key_id: k.private_key_id } : {}), ...(k.token_uri ? { token_uri: k.token_uri } : {}) }; // nosemgrep: generic.secrets.security.detected-google-gcm-service-account.detected-google-gcm-service-account
   } catch {
     return null;
   }

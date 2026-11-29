@@ -208,7 +208,8 @@ test("cloud connectors: Azure and GCP secrets are encrypted and never returned",
   const audit = await prisma.auditEvent.findMany({ where: { organizationId: orgId, action: { startsWith: "cloud." } } });
   assert.ok(!JSON.stringify(audit).includes(secret));
 
-  const key = JSON.stringify({ type: "service_account", project_id: "acme-prod", client_email: "cg@acme-prod.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nMIIEtest\n-----END PRIVATE KEY-----\n" });
+  // Fake key for the route test: not a real private key.
+  const key = JSON.stringify({ type: "service_account", project_id: "acme-prod", client_email: "cg@acme-prod.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nMIIEtest\n-----END PRIVATE KEY-----\n" }); // nosemgrep: generic.secrets.security.detected-google-gcm-service-account.detected-google-gcm-service-account
   const wrong = await app.inject({ method: "POST", url: "/api/v1/cloud/connections", headers, payload: { provider: "gcp", name: "GCP", projectId: "other-proj", serviceAccountKey: key } });
   assert.equal(wrong.json().error, "key_project_mismatch");
   const gcp = await app.inject({ method: "POST", url: "/api/v1/cloud/connections", headers, payload: { provider: "gcp", name: "GCP", projectId: "acme-prod", serviceAccountKey: key } });
