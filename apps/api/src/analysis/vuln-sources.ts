@@ -195,7 +195,7 @@ export function fromCodeAnalysis(
           : "Aucune version corrigée connue : remplacez la dépendance ou isolez son usage."
         : (d.reason ?? "Vérifiez la légitimité du paquet avant de l'utiliser."),
       fixAvailable: fixAvailable ?? null,
-      sourceRef: { ...ref, ecosystem: d.ecosystem, name: d.name, version: d.version, trustScore: d.trustScore, fixedVersion: vulnerable ? fixVersionFor(known) : null },
+      sourceRef: { ...ref, ecosystem: d.ecosystem, name: d.name, version: d.version, trustScore: d.trustScore, fixedVersion: vulnerable ? fixVersionFor(known, d.ecosystem) : null },
       assurance: dependencyAssurance(d),
     });
   }

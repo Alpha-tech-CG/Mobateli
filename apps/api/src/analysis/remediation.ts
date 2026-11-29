@@ -6,6 +6,8 @@
  * and the PR goes through CodeGate's analysis like any other.
  */
 
+import { compareLoose as compareLooseVersions, parseLooseVersion as parseLoose } from "./manifest-edit.js";
+
 const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?$/;
 
 export function parseSemver(v: string): [number, number, number, string | null] | null {
@@ -28,14 +30,19 @@ export function compareSemver(a: string, b: string): number {
 /**
  * Smallest version that fixes every known advisory: the highest of the
  * "fixed in" versions. Null when one advisory has no fix or a version is not
- * plain semver (nothing safe to propose).
+ * a plain version of the ecosystem (nothing safe to propose). npm and Go are
+ * strict semver; PyPI and Maven versions are dotted numbers with an optional
+ * qualifier ("2.0", "1.0rc1", "31.1-jre"), compared numerically.
  */
-export function fixVersionFor(advisories: { fixedVersion?: string | null }[]): string | null {
+export function fixVersionFor(advisories: { fixedVersion?: string | null }[], ecosystem?: string): string | null {
   if (!advisories.length) return null;
+  const loose = /^(pypi|maven)$/i.test(ecosystem ?? "");
+  const parse = (v: string) => (loose ? parseLoose(v) : parseSemver(v));
+  const cmp = (a: string, b: string) => (loose ? compareLooseVersions(a, b) : compareSemver(a, b));
   let best: string | null = null;
   for (const a of advisories) {
-    if (!a.fixedVersion || !parseSemver(a.fixedVersion)) return null;
-    if (!best || compareSemver(a.fixedVersion, best) > 0) best = a.fixedVersion.replace(/^v/, "");
+    if (!a.fixedVersion || !parse(a.fixedVersion)) return null;
+    if (!best || cmp(a.fixedVersion, best) > 0) best = a.fixedVersion.replace(/^v/, "");
   }
   return best;
 }
