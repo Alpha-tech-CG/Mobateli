@@ -36,6 +36,12 @@ export interface FindingResult {
   assurance?: "verified" | "likely" | "uncertain" | "information";
   /** Proof and guidance shown with the alert (evidence.ts). */
   details?: FindingDetails;
+  /**
+   * Other, independent engines that reported the same issue on the same line
+   * ("rules" = CodeGate's AST and line rules, "rust" = taint engine,
+   * "semgrep"). A second engine is a corroboration, not a proof by itself.
+   */
+  corroboratedBy?: string[];
 }
 
 /**

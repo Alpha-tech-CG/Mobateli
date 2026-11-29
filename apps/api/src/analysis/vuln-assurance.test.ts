@@ -104,3 +104,27 @@ test("web: headers observed, exposed file reproduced, reflection indicated, ZAP 
   const [item] = webVulnItems([f("web.hsts_missing", "headers")], "t", "s");
   assert.equal(item!.reproducible, true);
 });
+
+// ─── Second engine ───────────────────────────────────────────────────────
+
+test("corroboration: two engines on a located line confirm a likely finding", () => {
+  const c = vulnConfidence({ severity: "high", assurance: "likely", evidence: "ligne 12", location: "src/db.ts", corroborated: true });
+  assert.equal(c.assurance, "verified");
+  assert.ok(c.factors.some((f) => f.factor === "corroborated"));
+  // Never an uncertain one, and never without a location.
+  assert.equal(vulnConfidence({ severity: "high", assurance: "uncertain", evidence: "e", location: "a", corroborated: true }).assurance, "uncertain");
+  assert.equal(vulnConfidence({ severity: "high", assurance: "likely", evidence: "e", location: null, corroborated: true }).assurance, "likely");
+});
+
+test("corroboration reaches the hub item from the code finding", () => {
+  const [item] = fromCodeAnalysis(
+    {
+      findings: [{ type: "sast", severity: "high", title: "SQL", description: "", filePath: "a.ts", line: 3, confidence: "medium", ruleId: "SQL_STRING_CONCAT", corroboratedBy: ["semgrep"] }],
+      secrets: [],
+      dependencies: [],
+    } as never,
+    {},
+  );
+  assert.equal(item!.corroborated, true);
+  assert.deepEqual(item!.sourceRef.corroboratedBy, ["semgrep"]);
+});

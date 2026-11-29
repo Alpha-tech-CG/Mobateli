@@ -72,6 +72,8 @@ export function vulnConfidence(h: AssuranceHints): VulnConfidence {
   if (assurance === "verified" && !hasEvidence && h.assurance === undefined) assurance = "likely";
   // A declared version is a hint, never a proof.
   if (h.versionOnly && assurance === "verified") assurance = "likely";
+  // Two independent engines on the same line, with the line kept: confirmed.
+  if (h.corroborated && assurance === "likely" && hasEvidence && h.location && !h.versionOnly && !h.replay) assurance = "verified";
   // A replay that no longer shows it: possibly fixed, possibly a fluke — to check.
   if (h.replay === "not_reproduced" && assurance !== "information") assurance = "uncertain";
 

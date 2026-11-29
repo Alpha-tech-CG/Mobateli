@@ -41,6 +41,8 @@ export interface VulnInput {
   reproducible?: boolean;
   /** Rests only on a declared version. */
   versionOnly?: boolean;
+  /** Reported by a second, independent engine. */
+  corroborated?: boolean;
 }
 
 export function vulnFingerprint(p: {
@@ -128,8 +130,15 @@ export function fromCodeAnalysis(
       owaspRef: f.owasp ?? refs?.owasp ?? null,
       evidence: f.line != null ? `ligne ${f.line}` : null,
       remediation: f.remediation ?? null,
-      sourceRef: { ...ref, findingFingerprint: f.fingerprint ?? null, filePath: f.filePath ?? null, line: f.line ?? null },
+      sourceRef: {
+        ...ref,
+        findingFingerprint: f.fingerprint ?? null,
+        filePath: f.filePath ?? null,
+        line: f.line ?? null,
+        ...(f.corroboratedBy?.length ? { corroboratedBy: f.corroboratedBy } : {}),
+      },
       assurance: findingAssurance(f),
+      ...(f.corroboratedBy?.length ? { corroborated: true } : {}),
       ...(initialStatus ? { initialStatus } : {}),
     };
   };

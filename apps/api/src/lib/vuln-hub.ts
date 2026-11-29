@@ -149,6 +149,7 @@ export async function syncVulnerabilities(p: {
       location: item.location ?? null,
       reproducible: item.reproducible ?? false,
       versionOnly: item.versionOnly ?? false,
+      corroborated: item.corroborated ?? false,
     });
     const proofFacts = {
       assurance: proof.assurance,
