@@ -84,7 +84,7 @@ export interface LoginProbe {
   passwordField: string;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** One JSON POST to an endpoint of the verified origin (never another one). */
 export async function postJson(
@@ -93,17 +93,34 @@ export async function postJson(
   payload: Record<string, unknown>,
   attempt: number,
   fetchImpl: typeof fetch = fetch,
+  headers: Record<string, string> = {},
+): Promise<Observation> {
+  return sendRequest(origin, endpoint, { method: "POST", payload, headers }, attempt, fetchImpl);
+}
+
+/** One request to an endpoint of the verified origin (never another one). */
+export async function sendRequest(
+  origin: string,
+  endpoint: string,
+  req: { method: "GET" | "POST"; payload?: Record<string, unknown> | null; headers?: Record<string, string> },
+  attempt: number,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<Observation> {
   const url = new URL(endpoint, origin);
   if (url.origin !== new URL(origin).origin) throw new TargetRejected("endpoint_outside_origin");
   const started = performance.now();
+  const withBody = req.method === "POST";
   try {
     const res = await fetchImpl(url, {
-      method: "POST",
+      method: req.method,
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { "content-type": "application/json", "user-agent": USER_AGENT },
-      body: JSON.stringify(payload),
+      headers: {
+        ...(withBody ? { "content-type": "application/json" } : {}),
+        "user-agent": USER_AGENT,
+        ...req.headers,
+      },
+      ...(withBody ? { body: JSON.stringify(req.payload ?? {}) } : {}),
     });
     const body = (await res.text()).slice(0, 2000).toLowerCase();
     return {
@@ -124,6 +141,7 @@ export async function attemptLogin(
   account: string,
   attempt: number,
   fetchImpl: typeof fetch = fetch,
+  headers: Record<string, string> = {},
 ): Promise<Observation> {
   return postJson(
     probe.origin,
@@ -135,7 +153,118 @@ export async function attemptLogin(
     },
     attempt,
     fetchImpl,
+    headers,
   );
+}
+
+// ─── Distributed attack simulation (§4.3) ─────────────────────────────────
+
+const SIM_BROWSERS = [
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+  "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+  "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36",
+];
+
+/**
+ * Headers of simulated identity `n` (1-based). The User-Agent keeps a
+ * CodeGate marker so the target's logs show an authorized test, never a real
+ * browser. X-Forwarded-For uses TEST-NET-3 (RFC 5737, 203.0.113.0/24): those
+ * addresses belong to nobody, so no real client is ever impersonated.
+ */
+export function simulatedIdentity(n: number, forwardedFor: boolean): Record<string, string> {
+  const ua = `${SIM_BROWSERS[(n - 1) % SIM_BROWSERS.length]} CodeGate-BruteForceShield/1.0 (simulated identity ${n})`;
+  return forwardedFor ? { "user-agent": ua, "x-forwarded-for": `203.0.113.${10 + n}` } : { "user-agent": ua };
+}
+
+/**
+ * Failed logins on one account, identity i % k for attempt i, until blocked
+ * or `max`. Then a fresh identity on a non-existent account: still blocked
+ * means the block is not tied to the account.
+ */
+export async function runDistributedProbe(
+  probe: LoginProbe,
+  account: string,
+  max: number,
+  identities: number,
+  forwardedFor: boolean,
+  isBlockedFn: (o: Observation) => boolean,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ observations: (Observation & { identity: number })[]; scopeProbe: Observation | null }> {
+  const observations: (Observation & { identity: number })[] = [];
+  for (let i = 1; i <= max; i++) {
+    const identity = ((i - 1) % identities) + 1;
+    const o = await attemptLogin(probe, account, i, fetchImpl, simulatedIdentity(identity, forwardedFor));
+    observations.push({ ...o, identity });
+    if (isBlockedFn(o)) break;
+    if (i < max) await sleep(PACE_MS);
+  }
+  let scopeProbe: Observation | null = null;
+  if (observations.some(isBlockedFn)) {
+    await sleep(PACE_MS);
+    scopeProbe = await attemptLogin(probe, nonExistentAccount(), max + 1, fetchImpl, simulatedIdentity(identities + 1, forwardedFor));
+  }
+  return { observations, scopeProbe };
+}
+
+// ─── API abuse detection (§4.3, §4.4) ─────────────────────────────────────
+
+export interface ApiAbuseProbe {
+  origin: string;
+  endpoint: string;
+  method: "GET" | "POST";
+  /** Header carrying the key / token (e.g. authorization, x-api-key). */
+  authHeader: string | null;
+  /** Never stored, never logged. */
+  authValue: string | null;
+  secondAuthValue: string | null;
+}
+
+/** Requests in flight at once, and the pause between waves: a burst, not a flood. */
+export const API_CONCURRENCY = 5;
+const WAVE_PAUSE_MS = 50;
+/** Hard cap, whatever the caller asks. */
+export const API_MAX_BURST = 150;
+
+/**
+ * A paced burst: waves of API_CONCURRENCY requests until a 429, `burst`
+ * requests, or 3 consecutive errors (5xx / unreachable: the target is
+ * struggling, so the test stops instead of pushing it over).
+ */
+export async function runApiAbuseProbe(
+  probe: ApiAbuseProbe,
+  burst: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ observations: Observation[]; secondKey: Observation | null; aborted: boolean; durationMs: number }> {
+  const total = Math.min(burst, API_MAX_BURST);
+  const headers = (value: string | null): Record<string, string> =>
+    probe.authHeader && value ? { [probe.authHeader]: value } : {};
+  const req = (value: string | null) => ({ method: probe.method, payload: probe.method === "POST" ? {} : null, headers: headers(value) });
+  const observations: Observation[] = [];
+  let errorsInARow = 0;
+  let aborted = false;
+  const started = performance.now();
+  for (let next = 1; next <= total; next += API_CONCURRENCY) {
+    const wave = Array.from({ length: Math.min(API_CONCURRENCY, total - next + 1) }, (_, j) =>
+      sendRequest(probe.origin, probe.endpoint, req(probe.authValue), next + j, fetchImpl),
+    );
+    const results = await Promise.all(wave);
+    observations.push(...results);
+    for (const o of results) errorsInARow = o.status === 0 || o.status >= 500 ? errorsInARow + 1 : 0;
+    if (results.some((o) => o.status === 429)) break;
+    if (errorsInARow >= 3) {
+      aborted = true;
+      break;
+    }
+    await sleep(WAVE_PAUSE_MS);
+  }
+  const durationMs = Math.round(performance.now() - started);
+  let secondKey: Observation | null = null;
+  if (probe.secondAuthValue && observations.some((o) => o.status === 429)) {
+    secondKey = await sendRequest(probe.origin, probe.endpoint, req(probe.secondAuthValue), total + 1, fetchImpl);
+  }
+  return { observations, secondKey, aborted, durationMs };
 }
 
 export interface OtpProbe {
@@ -188,6 +317,25 @@ export async function runOtpProbe(
     if (i < max) await sleep(PACE_MS);
   }
   return { reuse, wrong };
+}
+
+/** Longest wait of the OTP expiry test (10 min): it runs in a background job. */
+export const OTP_EXPIRY_MAX_DELAY_S = 600;
+
+/**
+ * OTP expiry: wait `delaySeconds`, then submit the never used valid code
+ * once. `wait` is injectable so the tests do not sleep for minutes.
+ */
+export async function runOtpExpiryProbe(
+  probe: OtpProbe,
+  account: string,
+  validCode: string,
+  delaySeconds: number,
+  fetchImpl: typeof fetch = fetch,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<Observation> {
+  await wait(Math.min(delaySeconds, OTP_EXPIRY_MAX_DELAY_S) * 1000);
+  return postJson(probe.origin, probe.endpoint, otpPayload(probe, account, validCode), 1, fetchImpl);
 }
 
 export interface ResetProbe {

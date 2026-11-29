@@ -85,6 +85,43 @@ export async function registerFailure(key: string, rule: ThrottleRule, now = new
   return locked;
 }
 
+// ─── CAPTCHA after N failures (§4.4 "délai progressif + CAPTCHA") ─────────
+
+/** §4.4 baseline: CAPTCHA from the 3rd failure on an account, before the 5-failure lock. */
+export const LOGIN_CAPTCHA_AFTER = 3;
+/** Per IP, half of the IP lockout: a password spray over many accounts gets it too. */
+export const LOGIN_IP_CAPTCHA_AFTER = 10;
+
+/**
+ * Pure: does this counter call for a CAPTCHA? Yes when the failures in the
+ * current window reached the threshold, or when the key was locked recently
+ * (for one more window after the lock ended: the attacker comes right back).
+ */
+export function captchaDue(
+  state: Pick<ThrottleState, "failures" | "windowStart" | "lockedUntil"> | null,
+  threshold: number,
+  windowSeconds: number,
+  now: Date,
+): boolean {
+  if (!state) return false;
+  const windowMs = windowSeconds * 1000;
+  if (state.lockedUntil && now.getTime() - state.lockedUntil.getTime() < windowMs) return true;
+  const inWindow = now.getTime() - state.windowStart.getTime() <= windowMs;
+  return inWindow && state.failures >= threshold;
+}
+
+/** Any of `checks` calls for a CAPTCHA (one query for all keys). */
+export async function captchaRequired(
+  checks: { key: string; threshold: number; windowSeconds: number }[],
+  now = new Date(),
+): Promise<boolean> {
+  const rows = await prisma.authThrottle.findMany({ where: { key: { in: checks.map((c) => c.key) } } });
+  return checks.some((c) => {
+    const row = rows.find((r) => r.key === c.key) ?? null;
+    return captchaDue(row, c.threshold, c.windowSeconds, now);
+  });
+}
+
 /** Successful authentication clears the counter and the escalation level. */
 export async function clearThrottle(key: string): Promise<void> {
   await prisma.authThrottle.deleteMany({ where: { key } });

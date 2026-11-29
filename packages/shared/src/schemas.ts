@@ -51,6 +51,8 @@ export const loginSchema = z.object({
     .string()
     .regex(/^\d{6}$/, "Code à 6 chiffres attendu")
     .optional(),
+  /** Cloudflare Turnstile token, required once the login asked for a CAPTCHA. */
+  captchaToken: z.string().min(1).max(2048).optional(),
 });
 export type LoginInput = z.infer<typeof loginSchema>;
 
@@ -446,7 +448,24 @@ export const createBruteForceTargetSchema = z.object({
 });
 export type CreateBruteForceTargetInput = z.infer<typeof createBruteForceTargetSchema>;
 
-export const BRUTEFORCE_TEST_TYPES = ["login_lockout", "account_enumeration", "otp", "reset_password"] as const;
+export const BRUTEFORCE_TEST_TYPES = [
+  "login_lockout",
+  "account_enumeration",
+  "otp",
+  "reset_password",
+  "distributed_attack",
+  "api_abuse",
+  "otp_expiry",
+] as const;
+
+/** Headers the API abuse test may set: never ones that change routing or framing. */
+const authHeaderName = z
+  .string()
+  .regex(/^[A-Za-z0-9-]{1,50}$/, "Nom d'en-tête invalide")
+  .refine(
+    (h) => !["host", "content-length", "transfer-encoding", "connection", "x-forwarded-for", "forwarded", "x-real-ip"].includes(h.toLowerCase()),
+    "En-tête non autorisé",
+  );
 
 const fieldName = z.string().regex(/^[\w.-]{1,50}$/, "Nom de champ invalide");
 
@@ -456,7 +475,7 @@ export const runBruteForceTestSchema = z
     testType: z.enum(BRUTEFORCE_TEST_TYPES),
     endpoint: endpointPath,
     /** A dedicated test account — never a real user's (US03). */
-    testAccount: z.string().min(1).max(320),
+    testAccount: z.string().max(320).default(""),
     emailField: fieldName.default("email"),
     passwordField: fieldName.default("password"),
     maxAttempts: z.number().int().min(1).max(20).default(12),
@@ -471,10 +490,29 @@ export const runBruteForceTestSchema = z
     confirmEndpoint: endpointPath.optional(),
     tokenField: fieldName.default("token"),
     usedToken: z.string().min(8).max(500).optional(),
+    /** Distributed attack: identities to rotate over (User-Agent, and X-Forwarded-For if trusted). */
+    identities: z.number().int().min(2).max(8).default(4),
+    /**
+     * Distributed attack: the target sits behind a proxy that trusts
+     * X-Forwarded-For. Only then is that header rotated (else it would be
+     * ignored, or worse, spoof an address the target logs as real).
+     */
+    trustForwardedFor: z.boolean().default(false),
+    /** API abuse: method, burst size (capped, paced), and the key header. Values never stored. */
+    apiMethod: z.enum(["GET", "POST"]).default("GET"),
+    burst: z.number().int().min(10).max(150).default(120),
+    authHeader: authHeaderName.optional(),
+    authValue: z.string().min(1).max(2000).optional(),
+    secondAuthValue: z.string().min(1).max(2000).optional(),
+    /** OTP expiry: wait before submitting the never used valid code (≤ 10 min, background job). */
+    expiryDelaySeconds: z.number().int().min(30).max(600).default(300),
     /** Mandatory acknowledgement when the target is a production environment. */
     confirmProduction: z.boolean().default(false),
   })
-  .refine((v) => !v.usedToken || v.confirmEndpoint, { path: ["confirmEndpoint"], message: "Endpoint de confirmation requis avec un jeton" });
+  .refine((v) => !v.usedToken || v.confirmEndpoint, { path: ["confirmEndpoint"], message: "Endpoint de confirmation requis avec un jeton" })
+  .refine((v) => v.testType === "api_abuse" || v.testAccount.trim().length > 0, { path: ["testAccount"], message: "Compte de test requis" })
+  .refine((v) => v.testType !== "otp_expiry" || v.validCode, { path: ["validCode"], message: "Code valide, jamais utilisé, requis" })
+  .refine((v) => !(v.authValue || v.secondAuthValue) || v.authHeader, { path: ["authHeader"], message: "Nom de l'en-tête requis avec une clé" });
 export type RunBruteForceTestInput = z.infer<typeof runBruteForceTestSchema>;
 
 // ─── Backup Shield (extension §5) ─────────────────────────

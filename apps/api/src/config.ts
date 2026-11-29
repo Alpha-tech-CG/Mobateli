@@ -57,6 +57,14 @@ const envSchema = z.object({
   // Global per-IP rate limit on every route (cahier §13.4).
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(10).default(100),
 
+  // CAPTCHA on CodeGate's own login once the throttle has seen too many
+  // failures (BruteForce Shield §4.4: "délai progressif + CAPTCHA"). Cloudflare
+  // Turnstile; both keys are needed (the site key is handed to the login page
+  // by the API, so the web app needs no extra env). Unset = no CAPTCHA, the
+  // progressive lockout alone protects the login.
+  TURNSTILE_SECRET_KEY: z.string().optional(),
+  TURNSTILE_SITE_KEY: z.string().optional(),
+
   // Owners/admins must enable MFA before administrative actions (§10.2).
   MFA_REQUIRED_FOR_ADMINS: z.enum(["true", "false"]).default("true"),
 
