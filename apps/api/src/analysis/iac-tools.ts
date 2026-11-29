@@ -57,12 +57,13 @@ const CHECKOV_SAME_AS: [RegExp, string][] = [
  */
 const KICS_SAME_AS: [RegExp, string][] = [
   [/privilege escalation/i, "K8S_ALLOW_PRIVILEGE_ESCALATION"],
-  [/privileged container/i, "K8S_PRIVILEGED_CONTAINER"],
+  [/(privileged container|container is privileged)/i, "K8S_PRIVILEGED_CONTAINER"],
   [/(shared host (network|pid|ipc)|host (network|pid|ipc))/i, "K8S_HOST_NAMESPACE"],
   [/(hostpath|docker daemon socket|volume mount with os directory)/i, "K8S_HOSTPATH_MOUNT"],
-  [/(root container|run(s)? as root|runasnonroot|non.?root)/i, "K8S_RUN_AS_ROOT"],
-  [/(sys_admin|net_raw|added capabilit|capabilities)/i, "K8S_DANGEROUS_CAPABILITY"],
-  [/(image (tag|version)|latest tag|without digest)/i, "K8S_UNPINNED_IMAGE"],
+  [/(running as root|runs as root|runasnonroot|admission of root containers)/i, "K8S_RUN_AS_ROOT"],
+  // Added dangerous capabilities only: "capabilities not dropped" is a different check.
+  [/(sys_admin capabilit|added capabilit|capabilities added)/i, "K8S_DANGEROUS_CAPABILITY"],
+  [/(image tag|image version|latest tag|without digest)/i, "K8S_UNPINNED_IMAGE"],
   [/(ssh|rdp|remote desktop|sensitive port|unrestricted access to (ssh|rdp))/i, "IAC_OPEN_ADMIN_PORT"],
   [/(http port open|unrestricted security group ingress|open to (the )?(internet|world))/i, "IAC_OPEN_INGRESS"],
   [/block public|public access block/i, "IAC_PUBLIC_ACCESS_BLOCK_DISABLED"],
@@ -100,7 +101,12 @@ const IN_HOUSE_SEVERITY: Record<string, Severity> = {
 
 /** Tool paths are absolute inside the container (/src/…): make them repository-relative. */
 export function relativePath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^(\.?\/)?(src\/)?/, "").replace(/^\/+/, "");
+  return path
+    .replace(/\\/g, "/")
+    // Checkov: "/main.tf" or "/src/main.tf"; KICS (run from /tmp): "../src/main.tf".
+    .replace(/^(\.\.\/)+/, "/")
+    .replace(/^\.?\/+/, "")
+    .replace(/^src\//, "");
 }
 
 const MAX_FINDINGS = 1000;
@@ -203,8 +209,13 @@ export function parseKics(text: string): IacToolFinding[] {
   return out;
 }
 
-/** How far around a tool's line range an in-house finding still counts as the same resource. */
-const SLACK = 3;
+/**
+ * In-house rules that are one issue seen two ways: an open CIDR is reported
+ * as IAC_OPEN_ADMIN_PORT or IAC_OPEN_INGRESS depending on the port, while a
+ * tool may report the generic "open ingress" on the same rule.
+ */
+const FAMILY: Record<string, string> = { IAC_OPEN_ADMIN_PORT: "open_ingress", IAC_OPEN_INGRESS: "open_ingress" };
+const family = (rule: string | undefined) => (rule ? FAMILY[rule] ?? rule : undefined);
 
 export interface IacMerge {
   /** In-house findings, the corroborated ones marked with the tool. */
@@ -215,8 +226,8 @@ export interface IacMerge {
 }
 
 /**
- * Same issue = same file, the in-house rule the tool check maps to, and the
- * in-house line inside the tool's resource range. Several tool findings on
+ * Same issue = same file and the in-house rule the tool check maps to (the
+ * closest such finding, by line, when there are several). Several tool findings on
  * one in-house finding corroborate it once; a tool finding with no
  * counterpart is added (deduplicated on rule, file and line).
  */
@@ -227,9 +238,12 @@ export function mergeIacToolFindings(inHouse: FindingResult[], tool: IacToolFind
   let corroborated = 0;
   for (const t of tool) {
     const [from, to] = t.lines;
-    const match = t.sameAs
-      ? merged.find((f) => f.ruleId === t.sameAs && f.filePath === t.filePath && f.line != null && f.line >= from - SLACK && f.line <= to + SLACK)
-      : undefined;
+    const candidates = t.sameAs ? merged.filter((f) => family(f.ruleId) === family(t.sameAs!) && f.filePath === t.filePath) : [];
+    // Same resource first; else the nearest one of the file. Tools anchor on
+    // the resource block or the attribute, and a bucket ACL may sit in its
+    // own resource: the Hub identifies an issue by rule and file anyway.
+    const distance = (f: FindingResult) => (f.line == null ? Number.MAX_SAFE_INTEGER : f.line < from ? from - f.line : f.line > to ? f.line - to : 0);
+    const match = candidates.sort((a, b) => distance(a) - distance(b))[0];
     if (match) {
       const list = match.corroboratedBy ?? [];
       if (!list.includes(t.tool)) {

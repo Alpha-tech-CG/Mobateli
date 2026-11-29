@@ -22,8 +22,8 @@ export function checkovSpec(p: { runId: string; srcDir: string }): ContainerSpec
       "--framework", "terraform", "kubernetes", "cloudformation", "helm",
       "-o", "json",
       "--quiet", "--compact",
-      // Never fetch external modules nor guideline links: no network anyway.
-      "--skip-download", "--no-guide",
+      // Never fetch external modules: there is no network anyway.
+      "--skip-download",
       // Exit code 0 with findings: the report is the result, not the code.
       "--soft-fail",
     ],
