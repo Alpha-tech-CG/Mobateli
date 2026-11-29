@@ -853,10 +853,46 @@ export type OidcConnectionInput = z.infer<typeof oidcConnectionSchema>;
 // ─── Detect & Respond, Compliance, cloud import, executive (phase C) ──────
 
 export const ingestEventsSchema = z.object({
-  /** codegate (our format), cloudtrail ({ Records: [...] }) or ecs (Elastic Common Schema). */
-  format: z.enum(["codegate", "cloudtrail", "ecs"]).default("codegate"),
+  /**
+   * codegate (our format), cloudtrail ({ Records: [...] }), ecs (Elastic
+   * Common Schema), okta (System Log events), entra_signin / entra_audit
+   * (Microsoft Graph signIns / directoryAudits, array or { value: [...] }).
+   */
+  format: z.enum(["codegate", "cloudtrail", "ecs", "okta", "entra_signin", "entra_audit"]).default("codegate"),
   payload: z.unknown(),
 });
+
+// ── Identity-provider log connectors (Okta, Entra ID) ──
+/** Okta-hosted org domains only: the pull never reaches an arbitrary host. */
+export const OKTA_DOMAIN = /^[a-z0-9][a-z0-9-]{0,62}\.(okta|oktapreview|okta-emea|okta-gov|okta-mil)\.com$/;
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const connectOktaLogsSchema = z.discriminatedUnion("authMode", [
+  z.object({
+    authMode: z.literal("api_token"),
+    domain: z.string().trim().toLowerCase().regex(OKTA_DOMAIN, "Domaine Okta attendu (<org>.okta.com)"),
+    /** SSWS token of a read-only admin (encrypted at rest). */
+    apiToken: z.string().trim().min(20).max(200),
+  }),
+  z.object({
+    authMode: z.literal("oauth"),
+    domain: z.string().trim().toLowerCase().regex(OKTA_DOMAIN, "Domaine Okta attendu (<org>.okta.com)"),
+    /** API service app granted only okta.logs.read. */
+    clientId: z.string().trim().min(10).max(100),
+    /** PKCS#8 PEM private key whose public JWK is registered on the app. */
+    privateKey: z.string().trim().min(100).max(10_000).refine((v) => v.includes("PRIVATE KEY"), "Clé privée PEM attendue"),
+    keyId: z.string().trim().max(100).optional(),
+  }),
+]);
+export type ConnectOktaLogsInput = z.infer<typeof connectOktaLogsSchema>;
+
+export const connectEntraLogsSchema = z.object({
+  tenantId: z.string().trim().regex(GUID, "Identifiant de locataire (GUID) attendu"),
+  clientId: z.string().trim().regex(GUID, "Identifiant d'application (GUID) attendu"),
+  /** Client secret of an app granted AuditLog.Read.All (encrypted at rest). */
+  clientSecret: z.string().trim().min(10).max(200),
+});
+export type ConnectEntraLogsInput = z.infer<typeof connectEntraLogsSchema>;
 
 const groupField = z.enum(["sourceIp", "userRef", "hostRef", "destinationIp"]);
 const eventMatch = z

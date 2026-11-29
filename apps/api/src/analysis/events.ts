@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import type { Severity } from "@codegate/shared";
+import { fromEntraAudit, fromEntraSignIn, fromOkta } from "./idp-events.js";
 
 /**
  * Event normalization (extension plateforme §4.7): from what a source sends —
@@ -22,6 +23,8 @@ export interface NormalizedEvent {
   hostRef: string | null;
   message: string | null;
   raw: unknown;
+  /** Provider event id, for idempotent pulls (connectors only). */
+  externalId?: string | null;
 }
 
 export class EventFormatError extends Error {}
@@ -47,14 +50,14 @@ export function maskRaw(value: unknown, depth = 0): unknown {
   return value;
 }
 
-function boundedRaw(value: unknown): unknown {
+export function boundedRaw(value: unknown): unknown {
   const masked = maskRaw(value);
   const text = JSON.stringify(masked) ?? "null";
   return text.length > MAX_RAW ? { truncated: true, preview: text.slice(0, MAX_RAW) } : masked;
 }
 
-const str = (v: unknown, max = 255): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : typeof v === "number" ? String(v) : null);
-const ip = (v: unknown): string | null => {
+export const str = (v: unknown, max = 255): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : typeof v === "number" ? String(v) : null);
+export const ip = (v: unknown): string | null => {
   const s = str(v, 64);
   return s && isIP(s) ? s : null;
 };
@@ -63,9 +66,9 @@ const port = (v: unknown): number | null => {
   return Number.isInteger(n) && n >= 0 && n <= 65535 ? n : null;
 };
 const sev = (v: unknown): Severity => (SEVERITIES.includes(v as Severity) ? (v as Severity) : "info");
-const snake = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_").toLowerCase().replace(/^_|_$/g, "");
+export const snake = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_").toLowerCase().replace(/^_|_$/g, "");
 
-function time(v: unknown, now: Date): Date {
+export function time(v: unknown, now: Date): Date {
   const d = typeof v === "string" || typeof v === "number" ? new Date(v) : null;
   if (!d || Number.isNaN(d.getTime())) throw new EventFormatError("invalid_timestamp");
   // Clocks drift, but an event from the far future or long ago is refused.
@@ -73,8 +76,8 @@ function time(v: unknown, now: Date): Date {
   return d;
 }
 
-type Json = Record<string, unknown>;
-const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
+export type Json = Record<string, unknown>;
+export const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
 
 /** CodeGate's own format (see API.md). */
 function fromCodegate(e: Json, now: Date): NormalizedEvent {
@@ -167,7 +170,7 @@ function fromEcs(d: Json, now: Date): NormalizedEvent {
   };
 }
 
-export type EventFormat = "codegate" | "cloudtrail" | "ecs";
+export type EventFormat = "codegate" | "cloudtrail" | "ecs" | "okta" | "entra_signin" | "entra_audit";
 
 /** Normalize a batch; invalid events are reported by index, not fatal. */
 export function normalizeEvents(format: EventFormat, payload: unknown, now = new Date()): { events: NormalizedEvent[]; rejected: { index: number; error: string }[] } {
@@ -182,13 +185,28 @@ export function normalizeEvents(format: EventFormat, payload: unknown, now = new
         ? payload
         : Array.isArray(obj(payload).events)
           ? (obj(payload).events as unknown[])
-          : [];
+          : // A Microsoft Graph page as exported: { value: [...] }.
+            Array.isArray(obj(payload).value)
+            ? (obj(payload).value as unknown[])
+            : [];
   const events: NormalizedEvent[] = [];
   const rejected: { index: number; error: string }[] = [];
   list.slice(0, 1000).forEach((item, index) => {
     try {
       const e = obj(item);
-      events.push(format === "cloudtrail" ? fromCloudTrail(e, now) : format === "ecs" ? fromEcs(e, now) : fromCodegate(e, now));
+      events.push(
+        format === "cloudtrail"
+          ? fromCloudTrail(e, now)
+          : format === "ecs"
+            ? fromEcs(e, now)
+            : format === "okta"
+              ? fromOkta(e, now)
+              : format === "entra_signin"
+                ? fromEntraSignIn(e, now)
+                : format === "entra_audit"
+                  ? fromEntraAudit(e, now)
+                  : fromCodegate(e, now),
+      );
     } catch (err) {
       rejected.push({ index, error: err instanceof EventFormatError ? err.message : "invalid_event" });
     }

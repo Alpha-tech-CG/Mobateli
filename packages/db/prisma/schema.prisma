@@ -162,6 +162,7 @@ model Organization {
   scanTargets         ScanTarget[]
   oidcConnection      OidcConnection?
   securityEvents      SecurityEvent[]
+  idpLogConnections   IdpLogConnection[]
   detectionRules      DetectionRule[]
   incidents           Incident[]
   attestations        ComplianceAttestation[]
@@ -1391,13 +1392,45 @@ model SecurityEvent {
   message         String?
   /// Truncated original event, secrets masked at ingestion.
   raw             Json?
+  /// The provider's own event id (Okta uuid, Entra id) when pulled by a
+  /// connector: a re-pull of the same page never stores an event twice.
+  externalId      String?
   createdAt       DateTime @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
+  @@unique([organizationId, source, externalId])
   @@index([organizationId, eventTime])
   @@index([organizationId, eventType, eventTime])
   @@map("security_events")
+}
+
+/// Read-only pull of an identity provider's sign-in and admin logs (Okta
+/// System Log, Microsoft Entra ID via Graph) into security events.
+model IdpLogConnection {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @db.Uuid
+  /// okta | entra
+  provider        String
+  /// Non-secret settings: Okta domain and auth mode, Entra tenant and client id.
+  settings        Json
+  /// API token, OAuth private key or client secret, AES-256-GCM (lib/crypto).
+  secretEncrypted String
+  /// Where the next pull resumes (Okta `after`, Entra last time per stream).
+  cursor          Json?
+  enabled         Boolean   @default(true)
+  lastPullAt      DateTime?
+  /// ok | partial | rate_limited | error
+  lastStatus      String?
+  lastError       String?
+  lastCount       Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, provider])
+  @@map("idp_log_connections")
 }
 
 /// A detection rule written by the organization (built-in rules live in code).

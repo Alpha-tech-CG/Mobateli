@@ -35,6 +35,7 @@ import { apiKeyRoutes } from "./routes/api-keys.js";
 import { scanTargetRoutes } from "./routes/scan-targets.js";
 import { oidcRoutes } from "./routes/oidc.js";
 import { detectionRoutes } from "./routes/detection.js";
+import { idpLogRoutes } from "./routes/idp-logs.js";
 import { complianceRoutes } from "./routes/compliance.js";
 import { executiveRoutes } from "./routes/executive.js";
 import { getRedis } from "./lib/redis.js";
@@ -124,6 +125,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   await app.register(complianceRoutes);
   await app.register(async (instance) => {
     await detectionRoutes(instance, config);
+    await idpLogRoutes(instance, config);
   });
   await app.register(async (instance) => {
     await executiveRoutes(instance, config);
