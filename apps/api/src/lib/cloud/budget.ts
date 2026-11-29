@@ -36,7 +36,7 @@ export class CallBudget {
   calls = 0;
   partial = false;
   readonly warnings: string[] = [];
-  private last = 0;
+  private last = Number.NEGATIVE_INFINITY;
   private resources = 0;
 
   constructor(

@@ -1,0 +1,21 @@
+{
+  "_comment": "Shapes recorded from @google-cloud/compute, @google-cloud/storage and the Cloud SQL Admin REST API (project acme-prod).",
+  "instances": [
+    ["zones/europe-west9-a", { "instances": [
+      { "name": "api-1", "zone": "https://www.googleapis.com/compute/v1/projects/acme-prod/zones/europe-west9-a", "selfLink": "https://www.googleapis.com/compute/v1/projects/acme-prod/zones/europe-west9-a/instances/api-1", "status": "RUNNING", "networkInterfaces": [{ "accessConfigs": [{ "natIP": "198.51.100.7" }] }] }
+    ] }],
+    ["zones/us-central1-a", {}]
+  ],
+  "firewalls": [
+    { "name": "allow-ssh", "selfLink": "https://www.googleapis.com/compute/v1/projects/acme-prod/global/firewalls/allow-ssh", "direction": "INGRESS", "sourceRanges": ["0.0.0.0/0"], "allowed": [{ "IPProtocol": "tcp", "ports": ["22", "8000-8080"] }] },
+    { "name": "internal", "direction": "INGRESS", "sourceRanges": ["10.0.0.0/8"], "allowed": [{ "IPProtocol": "all" }] }
+  ],
+  "buckets": [
+    { "items": [{ "name": "acme-assets", "location": "EU", "iamConfiguration": { "publicAccessPrevention": "inherited" }, "versioning": { "enabled": false } }], "nextPageToken": "p2" },
+    { "items": [{ "name": "acme-backups", "location": "EU", "iamConfiguration": { "publicAccessPrevention": "enforced" }, "versioning": { "enabled": true } }] }
+  ],
+  "bucketPolicy": { "acme-assets": { "bindings": [{ "role": "roles/storage.objectViewer", "members": ["allUsers"] }] } },
+  "sqlInstances": [
+    { "items": [{ "name": "pg-main", "region": "europe-west9", "settings": { "ipConfiguration": { "ipv4Enabled": true, "authorizedNetworks": [{ "value": "0.0.0.0/0" }] } } }] }
+  ]
+}
