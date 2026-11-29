@@ -6,6 +6,7 @@ import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { useConfirm } from "@/components/confirm";
 import { Card, PageHeader, btn } from "@/components/ui";
+import { AzureDevopsCard, BitbucketCard } from "@/components/integrations/scm-cards";
 
 export default function IntegrationsPage() {
   return (
@@ -138,6 +139,8 @@ function Integrations() {
 
       <SlackCard />
       <GitlabCard />
+      <BitbucketCard />
+      <AzureDevopsCard />
       <JiraCard />
       <ScimCard />
       <SamlCard />
