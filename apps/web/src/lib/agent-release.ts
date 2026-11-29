@@ -4,9 +4,9 @@
  * changes without its checksum being updated here.
  */
 export const AGENT_RELEASE = {
-  version: "2.0.1",
+  version: "2.1.0",
   file: "codegate-agent.py",
-  sha256: "fbf5f1a754fdb6b8957d5a83ebb4352972e4fd8cb882e3baa81aae706b000bb9",
+  sha256: "dcb54c8a7d9c05bbaf11c9cdace4f5ba19627f8a51f3654a9c210f6f32c92876",
 } as const;
 
 export const BACKUP_RELEASE = {

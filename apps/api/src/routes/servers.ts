@@ -1,12 +1,16 @@
 import type { FastifyInstance } from "fastify";
 import { createHash, randomBytes } from "node:crypto";
 import { prisma, type Prisma } from "@codegate/db";
-import { agentReportSchema, connectServerSchema, serverRiskAcceptanceSchema, type AgentReport } from "@codegate/shared";
+import { waitUntil } from "@vercel/functions";
+import { agentEventsSchema, agentReportSchema, connectServerSchema, serverRiskAcceptanceSchema, type AgentReport } from "@codegate/shared";
 import type { AppConfig } from "../config.js";
 import { recordAudit } from "../lib/audit.js";
 import { notifySlack } from "../lib/notify.js";
 import { evaluateInfra, type InfraResult } from "../analysis/infra.js";
 import { fromInfra } from "../analysis/vuln-sources.js";
+import { fromInfraPackages, matchPackages, osvTransport } from "../analysis/infra-packages.js";
+import { normalizeEvents } from "../analysis/events.js";
+import { runDetection } from "../lib/detection-runner.js";
 import { syncServerChildren, syncServerFromStore } from "../lib/assets.js";
 import { syncSafely, syncVulnerabilities } from "../lib/vuln-hub.js";
 
@@ -366,6 +370,7 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
       select: {
         id: true,
         name: true,
+        hostname: true,
         organizationId: true,
         environment: true,
         provider: true,
@@ -433,6 +438,7 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
     ]);
 
     // Asset Inventory + Vulnerability Hub (extension plateforme §4.1, §4.6).
+    let packageVulns: number | null = null;
     await syncSafely(req.log, async () => {
       const asset = await syncServerChildren(
         { ...server, hostname: report.hostname, os: report.os },
@@ -445,6 +451,19 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
         scopeKey: server.id,
         items: fromInfra(result.findings, accepted, { serverId: server.id }),
       });
+      // Package versions (agent ≥ 2.1) under their own scope: the findings
+      // backfill above never closes them, and an OSV outage closes nothing.
+      if (report.packages) {
+        const vulns = await matchPackages(report, osvTransport.fetch);
+        packageVulns = vulns?.length ?? null;
+        await syncVulnerabilities({
+          assetId: asset.id,
+          source: "infra",
+          scopeKey: `pkg:${server.id}`,
+          items: fromInfraPackages(vulns ?? [], { serverId: server.id }),
+          partial: vulns === null,
+        });
+      }
     });
 
     const critical = open.filter((f) => f.severity === "critical");
@@ -485,6 +504,38 @@ export async function serverRoutes(app: FastifyInstance, config: AppConfig) {
       resolved: resolved.length,
       introduced: introduced.length,
       chains: result.chains.length,
+      packageVulns,
     });
+  });
+
+  // Authentication events from the agent (--collect-logs, Phase C): the
+  // CodeGate event format, normalized and masked like any other source, then
+  // the detection rules run. Kept 90 days by the daily maintenance.
+  app.post("/api/v1/agent/events", { bodyLimit: 2_000_000 }, async (req, reply) => {
+    const server = await agentServer(req.headers.authorization);
+    if (!server) return reply.code(401).send({ error: "invalid_agent_token" });
+    const body = agentEventsSchema.parse(req.body);
+    // The token says which server this is: the host field is never trusted from the payload.
+    const host = server.hostname ?? server.name;
+    const { events, rejected } = normalizeEvents("codegate", body.events.map((e) => ({ ...e, host })));
+    if (!events.length) return reply.code(422).send({ error: "no_valid_event", rejected: rejected.slice(0, 50) });
+    await prisma.securityEvent.createMany({
+      data: events.map((e) => ({
+        organizationId: server.organizationId,
+        eventTime: e.eventTime,
+        source: e.source,
+        eventType: e.eventType,
+        outcome: e.outcome,
+        severity: e.severity,
+        sourceIp: e.sourceIp,
+        destinationIp: e.destinationIp,
+        destinationPort: e.destinationPort,
+        userRef: e.userRef,
+        hostRef: e.hostRef,
+        message: e.message,
+      })),
+    });
+    waitUntil(runDetection(server.organizationId, config.ENCRYPTION_KEY).catch((err: unknown) => req.log.error({ err }, "detection failed")));
+    return reply.code(202).send({ accepted: events.length, rejectedCount: rejected.length });
   });
 }
