@@ -78,6 +78,23 @@ const envSchema = z.object({
   EMAIL_FROM: z.string().min(3).default("CodeGate <onboarding@resend.dev>"),
   // Public base URL of this API — used to build SAML SP entityId/ACS URLs.
   PUBLIC_API_URL: z.url().default("http://localhost:4000"),
+
+  // ─── Observability (cahier §9.5, §13.1) ───────────────
+  // Each piece is off until its variable is set: nothing is loaded, sent or
+  // exposed otherwise.
+  // Error reporting. Events are scrubbed before leaving the process (§10.3).
+  SENTRY_DSN: z.url().optional(),
+  SENTRY_ENVIRONMENT: z.string().min(1).optional(),
+  // OTLP/HTTP base URL of a collector (Tempo, Jaeger, Honeycomb…); traces go
+  // to <endpoint>/v1/traces. Extra headers: OTEL_EXPORTER_OTLP_HEADERS.
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.url().optional(),
+  OTEL_SERVICE_NAME: z.string().min(1).default("codegate-api"),
+  // Bearer token Prometheus must present to scrape /metrics. Long enough that
+  // it cannot be guessed; the route does not exist without it.
+  METRICS_TOKEN: z.string().min(24, "METRICS_TOKEN doit faire au moins 24 caractères").optional(),
+  // The worker process has no HTTP server: set a port to expose its own
+  // /metrics (same token) — analysis latency is measured there in queue mode.
+  WORKER_METRICS_PORT: z.coerce.number().int().positive().optional(),
 });
 
 export type AppConfig = z.infer<typeof envSchema>;
