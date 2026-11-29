@@ -5,6 +5,9 @@ import { z } from "zod";
  * crash the process — a security product never starts in a half-configured
  * state (cahier §13.4).
  */
+const unsetIfEmpty = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((v) => (v === "" ? undefined : v), schema.optional());
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   API_PORT: z.coerce.number().int().positive().default(4000),
@@ -80,14 +83,14 @@ const envSchema = z.object({
   // Without STRIPE_SECRET_KEY the platform is self-hosted: no plan, no limit.
   // A live key is refused outside production so that dev/test can only ever
   // reach Stripe's test mode.
-  STRIPE_SECRET_KEY: z
-    .string()
-    .regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/, "STRIPE_SECRET_KEY doit être une clé secrète Stripe (sk_… ou rk_…)")
-    .optional(),
-  STRIPE_WEBHOOK_SECRET: z.string().startsWith("whsec_").optional(),
+  // An empty line in .env (`STRIPE_SECRET_KEY=`) means "not configured".
+  STRIPE_SECRET_KEY: unsetIfEmpty(
+    z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/, "STRIPE_SECRET_KEY doit être une clé secrète Stripe (sk_… ou rk_…)"),
+  ),
+  STRIPE_WEBHOOK_SECRET: unsetIfEmpty(z.string().startsWith("whsec_")),
   // Stripe Price ids (price_…) of the self-serve plans.
-  STRIPE_PRICE_STARTUP: z.string().startsWith("price_").optional(),
-  STRIPE_PRICE_BUSINESS: z.string().startsWith("price_").optional(),
+  STRIPE_PRICE_STARTUP: unsetIfEmpty(z.string().startsWith("price_")),
+  STRIPE_PRICE_BUSINESS: unsetIfEmpty(z.string().startsWith("price_")),
   // Public base URL of this API — used to build SAML SP entityId/ACS URLs.
   PUBLIC_API_URL: z.url().default("http://localhost:4000"),
 });
