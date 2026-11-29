@@ -19,7 +19,7 @@ import { DEFAULT_SLA, dueDate, slaFor } from "../lib/vuln-hub.js";
 import { createVulnerabilityTicket, TicketError } from "../lib/vuln-tickets.js";
 import { FixPrError, planFixPr } from "../lib/remediation-pr.js";
 import { requestApproval } from "../lib/approvals.js";
-import { organizationScore } from "../analysis/priority.js";
+import { environmentOf, organizationScore } from "../analysis/priority.js";
 import { applyRepositoryVerdict } from "../lib/verdicts.js";
 import { assetScopeWhere, teamScope, vulnScopeWhere } from "../lib/scope.js";
 import { humanConfirmed, needsReview, vulnConfidence } from "../analysis/vuln-assurance.js";
@@ -127,7 +127,7 @@ async function applyChange(
 }
 
 export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfig) {
-  const include = { asset: { select: { id: true, name: true, type: true, repositoryId: true, serverId: true } } } as const;
+  const include = { asset: { select: { id: true, name: true, type: true, repositoryId: true, serverId: true, environment: true } } } as const;
 
   app.get("/api/v1/vulnerabilities", { preHandler: [app.authenticate] }, async (req) => {
     const orgId = req.principal.organizationId;
@@ -140,6 +140,11 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
       ...(q.status === "active" ? { status: { in: [...ACTIVE] } } : q.status === "all" ? {} : { status: q.status }),
       ...(q.severity ? { severity: q.severity } : {}),
       ...(q.source ? { source: q.source } : {}),
+      ...(q.environment === "production"
+        ? { asset: { OR: [{ environment: "production" }, { environment: null }] } }
+        : q.environment
+          ? { asset: { environment: q.environment } }
+          : {}),
       ...(q.assurance === "to_confirm" ? TO_CONFIRM : q.assurance ? { assurance: q.assurance } : {}),
       ...(q.assetId ? { OR: [{ assetId: q.assetId }, { asset: { parentId: q.assetId } }] } : {}),
       ...(q.assigneeId === "me" ? { assigneeId: req.principal.userId } : q.assigneeId === "none" ? { assigneeId: null } : q.assigneeId ? { assigneeId: q.assigneeId } : {}),
@@ -171,7 +176,7 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
     const [open, byStatus, closed, assets, exposedCritical] = await Promise.all([
       prisma.vulnerability.findMany({
         where: { organizationId: orgId, status: { in: [...ACTIVE] }, AND: [vScope] },
-        select: { severity: true, priorityScore: true, dueAt: true, assetId: true, source: true, assurance: true },
+        select: { severity: true, priorityScore: true, dueAt: true, assetId: true, source: true, assurance: true, asset: { select: { environment: true } } },
       }),
       prisma.vulnerability.groupBy({ by: ["status"], where: { organizationId: orgId, AND: [vScope] }, _count: { _all: true } }),
       prisma.vulnerability.findMany({
@@ -188,6 +193,8 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
       bySeverity[v.severity]++;
       bySource[v.source] = (bySource[v.source] ?? 0) + 1;
     }
+    const byEnvironment: Record<string, number> = { production: 0, staging: 0, development: 0 };
+    for (const v of open) byEnvironment[environmentOf(v.asset.environment)]!++;
     const byAssurance: Record<string, number> = {};
     for (const v of open) byAssurance[v.assurance] = (byAssurance[v.assurance] ?? 0) + 1;
     const toConfirm = open.filter(needsReview).length;
@@ -199,13 +206,14 @@ export async function vulnerabilityRoutes(app: FastifyInstance, config: AppConfi
       : null;
 
     return {
-      score: organizationScore(open),
+      score: organizationScore(open.map((v) => ({ ...v, environment: v.asset.environment }))),
       assets,
       exposedCriticalAssets: exposedCritical,
       open: open.length,
       bySeverity,
       bySource,
       byAssurance,
+      byEnvironment,
       toConfirm,
       byStatus: Object.fromEntries(byStatus.map((s) => [s.status, s._count._all])),
       overdue,

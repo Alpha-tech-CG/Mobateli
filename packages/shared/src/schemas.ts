@@ -585,6 +585,8 @@ export const vulnerabilitiesQuerySchema = z.object({
   status: z.union([z.enum(VULN_STATUSES), z.enum(["active", "all"])]).default("active"),
   severity: z.enum(SEVERITIES).optional(),
   source: z.enum(VULN_SOURCES).optional(),
+  /** Asset environment; "production" includes assets without one. */
+  environment: z.enum(["production", "staging", "development"]).optional(),
   /** Proof level, or "to_confirm" = high/critical not verified. */
   assurance: z.union([z.enum(VULN_ASSURANCES), z.literal("to_confirm")]).optional(),
   assetId: z.string().uuid().optional(),

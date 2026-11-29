@@ -721,7 +721,7 @@ export interface Vulnerability {
   firstSeenAt: string;
   lastSeenAt: string;
   resolvedAt: string | null;
-  asset: AssetRef;
+  asset: AssetRef & { environment?: string | null };
 }
 
 export interface VulnSummary {
@@ -735,6 +735,8 @@ export interface VulnSummary {
   byAssurance?: Partial<Record<VulnAssurance, number>>;
   /** Open high/critical not verified. */
   toConfirm?: number;
+  /** Open entries per asset environment (unstated counts as production). */
+  byEnvironment?: { production: number; staging: number; development: number };
   overdue: number;
   slaCompliance: number | null;
   mttrCriticalDays: number | null;

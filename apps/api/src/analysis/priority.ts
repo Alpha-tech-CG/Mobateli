@@ -24,6 +24,8 @@ export interface PriorityInput {
   criticality?: number;
   sensitiveData?: boolean;
   fixAvailable?: boolean | null;
+  /** Environment of the asset: production | staging | development (null = not stated, read as production). */
+  environment?: string | null;
 }
 
 export interface PriorityFactor {
@@ -46,6 +48,17 @@ const CRITICALITY_LABEL: Record<number, string> = {
   4: "Actif secondaire",
   5: "Actif de faible importance",
 };
+
+const ENVIRONMENT_POINTS: Record<string, number> = { staging: -10, development: -20 };
+const ENVIRONMENT_LABEL: Record<string, string> = {
+  staging: "Environnement de préproduction",
+  development: "Environnement de développement ou de test",
+};
+
+/** production | staging | development; anything unstated counts as production. */
+export function environmentOf(env: string | null | undefined): "production" | "staging" | "development" {
+  return env === "staging" || env === "development" ? env : "production";
+}
 
 export function computePriority(input: PriorityInput): Priority {
   const factors: PriorityFactor[] = [];
@@ -77,6 +90,9 @@ export function computePriority(input: PriorityInput): Priority {
   }
   if (input.sensitiveData) factors.push({ factor: "data", label: "Manipule des données sensibles", points: 5 });
   if (input.fixAvailable === true) factors.push({ factor: "fix", label: "Correctif disponible", points: 3 });
+  // A development or staging problem is not a production risk (it may become one).
+  const envPoints = ENVIRONMENT_POINTS[input.environment ?? ""];
+  if (envPoints) factors.push({ factor: "environment", label: ENVIRONMENT_LABEL[input.environment!]!, points: envPoints });
 
   const raw = factors.reduce((s, f) => s + f.points, 0);
   return { score: Math.max(0, Math.min(100, raw)), factors };
@@ -90,8 +106,11 @@ const ORG_WEIGHT: Record<Severity, number> = { critical: 25, high: 10, medium: 4
  * its open vulnerabilities. Decays smoothly instead of hitting 0 at the first
  * few criticals, so progress stays visible on large estates.
  */
-export function organizationScore(open: { severity: Severity; priorityScore: number }[]): number {
+const ENV_WEIGHT: Record<string, number> = { production: 1, staging: 0.5, development: 0.25 };
+
+export function organizationScore(open: { severity: Severity; priorityScore: number; environment?: string | null }[]): number {
   let penalty = 0;
-  for (const v of open) penalty += ORG_WEIGHT[v.severity] * (0.5 + v.priorityScore / 200);
+  // A dev or staging issue weighs less than the same issue in production.
+  for (const v of open) penalty += ORG_WEIGHT[v.severity] * (0.5 + v.priorityScore / 200) * ENV_WEIGHT[environmentOf(v.environment)]!;
   return Math.round(100 * Math.exp(-penalty / 150));
 }

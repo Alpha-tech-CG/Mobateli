@@ -7,7 +7,7 @@ import { api, ApiError, apiDownload, getSession } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, KpiCard, SeverityBadge, SEVERITY_LABEL, PageHeader, btn, Notice, Th, EmptyState } from "@/components/ui";
 import type { MemberRow, Severity, SlaPolicy, Vulnerability, VulnAssurance, VulnStatus, VulnSummary } from "@/lib/types";
-import { ASSURANCE_HINT, ASSURANCE_LABEL, CONFIDENCE_FACTOR_LABEL, formatDate, isOverdue, VULN_SOURCE_LABEL, VULN_STATUS_LABEL } from "@/lib/hub-labels";
+import { ASSURANCE_HINT, ASSURANCE_LABEL, CONFIDENCE_FACTOR_LABEL, ENVIRONMENT_LABEL, formatDate, isOverdue, VULN_SOURCE_LABEL, VULN_STATUS_LABEL } from "@/lib/hub-labels";
 
 const ERRORS: Record<string, string> = {
   forbidden: "Votre rôle ne permet pas cette action.",
@@ -77,9 +77,10 @@ interface Filters {
   overdue: boolean;
   /** Proof level, or "to_confirm" (high/critical not verified). */
   assurance: string;
+  environment: string;
   q: string;
 }
-const DEFAULT_FILTERS: Filters = { status: "active", severity: "", source: "", assigneeId: "", overdue: false, assurance: "", q: "" };
+const DEFAULT_FILTERS: Filters = { status: "active", severity: "", source: "", assigneeId: "", overdue: false, assurance: "", environment: "", q: "" };
 
 /** Quick views shown as tabs above the list. */
 const VIEWS: { key: string; label: string; status: string; overdue: boolean; assurance?: string }[] = [
@@ -139,6 +140,7 @@ function Hub() {
     if (filters.assigneeId) p.set("assigneeId", filters.assigneeId);
     if (filters.overdue) p.set("overdue", "true");
     if (filters.assurance) p.set("assurance", filters.assurance);
+    if (filters.environment) p.set("environment", filters.environment);
     if (filters.q) p.set("q", filters.q);
     return p.toString();
   }, [filters]);
@@ -173,7 +175,7 @@ function Hub() {
   const memberName = (id: string | null) => (id ? (members.find((m) => m.id === id)?.name ?? "—") : "Non assigné");
   const toConfirmView = filters.assurance === "to_confirm" ? "to_confirm" : "";
   const view = VIEWS.find((v) => v.status === filters.status && v.overdue === filters.overdue && (v.assurance ?? "") === toConfirmView)?.key ?? "";
-  const refined = Boolean(filters.severity || filters.source || filters.assigneeId || filters.q || (filters.assurance && !toConfirmView));
+  const refined = Boolean(filters.severity || filters.source || filters.assigneeId || filters.q || filters.environment || (filters.assurance && !toConfirmView));
   // With the detail column open, the list is narrower: secondary columns appear later.
   const assetCol = selected ? "hidden 2xl:table-cell" : "hidden lg:table-cell";
   const ownerCol = selected ? "hidden" : "hidden xl:table-cell";
@@ -288,6 +290,15 @@ function Hub() {
             <option value="">Toutes origines</option>
             {Object.entries(VULN_SOURCE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </Select>
+          <Select label="Environnement" value={filters.environment} onChange={(environment) => setFilters({ ...filters, environment })}>
+            <option value="">Tous environnements</option>
+            {(Object.keys(ENVIRONMENT_LABEL) as (keyof typeof ENVIRONMENT_LABEL)[]).map((e) => (
+              <option key={e} value={e}>
+                {ENVIRONMENT_LABEL[e]}
+                {summary?.byEnvironment ? ` (${summary.byEnvironment[e]})` : ""}
+              </option>
+            ))}
+          </Select>
           {!toConfirmView ? (
             <Select label="Preuve" value={filters.assurance} onChange={(assurance) => setFilters({ ...filters, assurance })}>
               <option value="">Toutes preuves</option>
@@ -304,7 +315,7 @@ function Hub() {
             <button
               onClick={() => {
                 setSearch("");
-                setFilters({ ...filters, severity: "", source: "", assigneeId: "", q: "", assurance: toConfirmView });
+                setFilters({ ...filters, severity: "", source: "", assigneeId: "", q: "", environment: "", assurance: toConfirmView });
               }}
               className={btn("ghost", "sm")}
             >
@@ -362,6 +373,7 @@ function Hub() {
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                             <SeverityBadge severity={v.severity} />
                             <ProofBadge assurance={v.assurance} confidence={v.confidence} />
+                            <EnvBadge environment={v.asset.environment} />
                             {v.inKev ? (
                               <span
                                 title="Exploitée activement (catalogue CISA KEV)"
@@ -508,6 +520,19 @@ function ProofBadge({ assurance, confidence }: { assurance: VulnAssurance; confi
   );
 }
 
+/** Shown only outside production: a dev or staging issue must not read as a production risk. */
+function EnvBadge({ environment }: { environment?: string | null }) {
+  if (environment !== "staging" && environment !== "development") return null;
+  return (
+    <span
+      title="Hors production : priorité et poids dans le score global réduits."
+      className="inline-flex whitespace-nowrap rounded border border-secondary/40 px-1.5 text-[10px] font-semibold text-secondary"
+    >
+      {ENVIRONMENT_LABEL[environment]}
+    </span>
+  );
+}
+
 function priorityTone(score: number) {
   return score >= 80
     ? "bg-destructive text-white"
@@ -630,6 +655,7 @@ function Detail({
             <SeverityBadge severity={v.severity} />
             <StatusBadge status={v.status} />
             <ProofBadge assurance={v.assurance} confidence={v.confidence} />
+            <EnvBadge environment={v.asset.environment} />
             {v.inKev ? <span className="rounded bg-destructive/15 px-1.5 text-[10px] font-semibold text-destructive">KEV</span> : null}
           </div>
           <h2 className="mt-2 break-words font-semibold leading-snug">{v.title}</h2>

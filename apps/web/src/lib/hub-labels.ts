@@ -22,6 +22,12 @@ export const VULN_STATUS_LABEL: Record<VulnStatus, string> = {
   mitigated: "Atténué",
 };
 
+export const ENVIRONMENT_LABEL: Record<"production" | "staging" | "development", string> = {
+  production: "Production",
+  staging: "Préproduction",
+  development: "Développement",
+};
+
 /** Validation status shown for a proof level. */
 export const ASSURANCE_LABEL: Record<VulnAssurance, string> = {
   verified: "Confirmée",

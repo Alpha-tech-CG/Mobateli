@@ -49,6 +49,7 @@ interface AssetContext {
   sensitiveData: boolean;
   ownerUserId: string | null;
   team: string | null;
+  environment: string | null;
 }
 
 function priorityOf(item: Pick<VulnInput, "severity" | "cvss" | "exposure" | "fixAvailable">, asset: AssetContext, signal: { epss: number | null; inKev: boolean }) {
@@ -62,6 +63,7 @@ function priorityOf(item: Pick<VulnInput, "severity" | "cvss" | "exposure" | "fi
     criticality: asset.criticality,
     sensitiveData: asset.sensitiveData,
     fixAvailable: item.fixAvailable ?? null,
+    environment: asset.environment,
   });
 }
 
@@ -84,7 +86,7 @@ export async function syncVulnerabilities(p: {
   const now = p.now ?? new Date();
   const asset = await prisma.asset.findUniqueOrThrow({
     where: { id: p.assetId },
-    select: { id: true, organizationId: true, criticality: true, internetFacing: true, sensitiveData: true, ownerUserId: true, team: true },
+    select: { id: true, organizationId: true, criticality: true, internetFacing: true, sensitiveData: true, ownerUserId: true, team: true, environment: true },
   });
 
   // Dedup the incoming set (two findings with the same key: keep the worst).
@@ -216,7 +218,7 @@ export async function recomputePriorities(where: { assetId?: string; cveIds?: st
       ...(where.cveIds ? { cveIds: { hasSome: where.cveIds } } : {}),
     },
     include: {
-      asset: { select: { id: true, organizationId: true, criticality: true, internetFacing: true, sensitiveData: true, ownerUserId: true, team: true } },
+      asset: { select: { id: true, organizationId: true, criticality: true, internetFacing: true, sensitiveData: true, ownerUserId: true, team: true, environment: true } },
     },
   });
   if (!vulns.length) return 0;
