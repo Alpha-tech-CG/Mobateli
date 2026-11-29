@@ -1509,3 +1509,37 @@ model ReportSubscription {
   @@unique([userId])
   @@map("report_subscriptions")
 }
+
+/// One third-party scanner run (ZAP, Prowler, Checkov, KICS) in the isolated
+/// scanner worker (extension plateforme §4.3 D, §4.5 B/C). Results go to the
+/// Vulnerability Hub through the existing parsers; this row is the trace:
+/// which image digest ran, on what, how long, and why it was skipped.
+/// No relation on purpose: the subject (target, repository, account) is
+/// referenced by id and checked against the organization at each run.
+model ScannerRun {
+  id               String    @id @default(uuid()) @db.Uuid
+  organizationId   String    @db.Uuid
+  /// zap | prowler | checkov | kics
+  tool             String
+  /// zap: baseline | active; prowler: aws | azure | gcp; iac: repository
+  mode             String
+  /// queued | running | done | skipped | failed
+  status           String    @default("queued")
+  /// Why a run was skipped or failed (no_docker_worker, no_cloud_connector…).
+  reason           String?
+  scanTargetId     String?   @db.Uuid
+  repositoryId     String?   @db.Uuid
+  repositoryScanId String?   @db.Uuid
+  approvalId       String?   @db.Uuid
+  /// repo:tag@sha256:… actually run.
+  image            String?
+  /// Counts only (findings, corroborated, created, fixed…): never raw output.
+  summary          Json?
+  requestedById    String?   @db.Uuid
+  createdAt        DateTime  @default(now())
+  startedAt        DateTime?
+  finishedAt       DateTime?
+
+  @@index([organizationId, createdAt])
+  @@map("scanner_runs")
+}
