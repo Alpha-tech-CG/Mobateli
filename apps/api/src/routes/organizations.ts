@@ -50,7 +50,7 @@ export async function organizationRoutes(app: FastifyInstance, config: AppConfig
         repositories: repositories.map(({ installationId, scans, ...r }) => ({
           ...r,
           // A GitHub repo is scannable only while the App is installed on it.
-          scannable: r.provider !== "github" || installationId !== null,
+          scannable: r.provider === "gitlab" || (r.provider === "github" && installationId !== null),
           lastScan: scans[0] ?? null,
         })),
       };

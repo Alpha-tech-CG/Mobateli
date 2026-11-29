@@ -166,6 +166,49 @@ export const connectSamlSchema = z.object({
 });
 export type ConnectSamlInput = z.infer<typeof connectSamlSchema>;
 
+/**
+ * Bitbucket Cloud (extension plateforme, Phase D). Either a workspace access
+ * token (scopes: repository, pullrequest:write) or an OAuth consumer of the
+ * workspace (client credentials, same permissions). Encrypted at rest.
+ */
+export const connectBitbucketSchema = z.discriminatedUnion("authType", [
+  z.object({
+    authType: z.literal("access_token"),
+    workspace: z.string().regex(/^[A-Za-z0-9_.-]{1,62}$/, "Identifiant de workspace invalide"),
+    accessToken: z.string().min(10).max(2000),
+  }),
+  z.object({
+    authType: z.literal("oauth_consumer"),
+    workspace: z.string().regex(/^[A-Za-z0-9_.-]{1,62}$/, "Identifiant de workspace invalide"),
+    consumerKey: z.string().min(5).max(200),
+    consumerSecret: z.string().min(10).max(500),
+  }),
+]);
+export type ConnectBitbucketInput = z.infer<typeof connectBitbucketSchema>;
+
+/**
+ * Azure DevOps Services (extension plateforme, Phase D). Either a PAT (scopes:
+ * Code read & write, Code status) or an Entra service principal added to the
+ * Azure DevOps organization. Only dev.azure.com is accepted: a fixed host
+ * means no request can be steered to an internal address.
+ */
+const azureOrganization = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,49}$/, "Nom d'organisation Azure DevOps invalide");
+export const connectAzureDevopsSchema = z.discriminatedUnion("authType", [
+  z.object({
+    authType: z.literal("pat"),
+    organization: azureOrganization,
+    pat: z.string().min(20).max(500),
+  }),
+  z.object({
+    authType: z.literal("service_principal"),
+    organization: azureOrganization,
+    tenantId: z.string().uuid(),
+    clientId: z.string().uuid(),
+    clientSecret: z.string().min(10).max(500),
+  }),
+]);
+export type ConnectAzureDevopsInput = z.infer<typeof connectAzureDevopsSchema>;
+
 export const connectGitlabApiSchema = z.object({
   baseUrl: z
     .string()

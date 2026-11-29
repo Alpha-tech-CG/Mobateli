@@ -13,6 +13,7 @@ import { findingRoutes } from "./routes/findings.js";
 import { governanceRoutes } from "./routes/governance.js";
 import { pullRequestRoutes } from "./routes/pull-requests.js";
 import { integrationRoutes } from "./routes/integrations.js";
+import { scmIntegrationRoutes } from "./routes/scm-integrations.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { auditRoutes } from "./routes/audit.js";
 import { agentGuardRoutes } from "./routes/agent-guard.js";
@@ -116,6 +117,7 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   });
   await app.register(async (instance) => {
     await integrationRoutes(instance, config);
+    await scmIntegrationRoutes(instance, config);
   });
   await app.register(findingRoutes);
   await app.register(assetRoutes);

@@ -98,8 +98,12 @@ export async function runScan(config: AppConfig, scanId: string): Promise<void> 
     if (repo.provider === "github") {
       if (repo.installationId == null) throw new Error("github_not_installed");
       snapshot = await githubSnapshot(config, Number(repo.installationId), repo.name, ref);
-    } else {
+    } else if (repo.provider === "gitlab") {
       snapshot = await gitlabSnapshot(repo.organizationId, config.ENCRYPTION_KEY, repo.externalId, ref);
+    } else {
+      // Bitbucket / Azure DevOps: pull requests are analysed; whole-branch
+      // snapshots are not wired yet (the UI marks these repos not scannable).
+      throw new Error("provider_scan_unsupported");
     }
 
     await setPhase(scanId, "extract", { ref: snapshot.ref, commitSha: snapshot.sha });

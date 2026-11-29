@@ -5,6 +5,8 @@ import { recordAudit } from "../lib/audit.js";
 import type { Jobs } from "../lib/jobs.js";
 import { getInstallationOctokit } from "../lib/github.js";
 import { gitlabForOrg } from "../lib/gitlab.js";
+import { bitbucketForOrg, listBitbucketOpenPrs } from "../lib/bitbucket.js";
+import { azureForOrg, listAzureOpenPrs, shortRef } from "../lib/azure-devops.js";
 import { looksAiGenerated } from "./webhooks.js";
 
 const ANALYZE_ROLES = ["owner", "admin", "security_manager", "developer"] as const;
@@ -46,6 +48,40 @@ async function listOpen(config: AppConfig, repo: RepoRow): Promise<OpenPr[]> {
       updatedAt: p.updated_at,
     }));
   }
+  if (repo.provider === "bitbucket") {
+    const api = await bitbucketForOrg(repo.organizationId, config.ENCRYPTION_KEY);
+    if (!api) throw new Error("bitbucket_not_connected");
+    return (await listBitbucketOpenPrs(api, repo.name)).map((p) => ({
+      number: p.id,
+      externalId: String(p.id),
+      title: p.title,
+      author: p.author?.nickname ?? p.author?.display_name ?? "unknown",
+      body: p.description ?? "",
+      headSha: p.source?.commit?.hash ?? null,
+      baseBranch: p.destination?.branch?.name ?? null,
+      url: p.links?.html?.href ?? `https://bitbucket.org/${repo.name}/pull-requests/${p.id}`,
+      updatedAt: p.updated_on,
+    }));
+  }
+  if (repo.provider === "azure_devops") {
+    const api = await azureForOrg(repo.organizationId, config.ENCRYPTION_KEY);
+    if (!api) throw new Error("azure_devops_not_connected");
+    // Display name is "project/repository" (see scm-events.ts).
+    const [project, name] = repo.name.includes("/") ? repo.name.split("/", 2) : [null, repo.name];
+    return (await listAzureOpenPrs(api, repo.externalId)).map((p) => ({
+      number: p.pullRequestId,
+      externalId: String(p.pullRequestId),
+      title: p.title,
+      author: p.createdBy?.displayName ?? p.createdBy?.uniqueName ?? "unknown",
+      body: p.description ?? "",
+      headSha: p.lastMergeSourceCommit?.commitId ?? null,
+      baseBranch: shortRef(p.targetRefName),
+      url: project
+        ? `${api.baseUrl}/${encodeURIComponent(project)}/_git/${encodeURIComponent(name!)}/pullrequest/${p.pullRequestId}`
+        : api.baseUrl,
+      updatedAt: p.creationDate,
+    }));
+  }
   const api = await gitlabForOrg(repo.organizationId, config.ENCRYPTION_KEY);
   if (!api) throw new Error("gitlab_api_not_configured");
   const mrs = await api.request<
@@ -67,13 +103,18 @@ async function listOpen(config: AppConfig, repo: RepoRow): Promise<OpenPr[]> {
 interface RepoRow {
   id: string;
   name: string;
-  provider: "github" | "gitlab";
+  provider: "github" | "gitlab" | "bitbucket" | "azure_devops";
   organizationId: string;
   installationId: bigint | null;
   externalId: string;
 }
 
-const ERRORS = new Set(["github_not_installed", "gitlab_api_not_configured"]);
+const ERRORS = new Set([
+  "github_not_installed",
+  "gitlab_api_not_configured",
+  "bitbucket_not_connected",
+  "azure_devops_not_connected",
+]);
 
 /**
  * Pull requests from the platform: pick a project, see its open pull / merge
