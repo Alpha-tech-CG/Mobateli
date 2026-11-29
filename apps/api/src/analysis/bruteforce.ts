@@ -120,3 +120,134 @@ export function gradeEnumeration(
     signals,
   };
 }
+
+// ─── OTP and password reset (extension §4.3, §4.4, US04) ──────────────────
+
+/** §4.4 baseline when the organization has no policy for the endpoint. */
+export const OTP_DEFAULT_MAX = 3;
+export const RESET_DEFAULT_MAX = 3;
+
+/** The answer says the code was invalidated or a new one was sent (§4.5). */
+const OTP_INVALIDATED = /otp[ _-]?invalidated|code[ _-]?(invalidated|expired|invalide|expiré)|new code|nouveau code/;
+
+export function otpInvalidated(o: Pick<Observation, "body">): boolean {
+  return OTP_INVALIDATED.test(o.body);
+}
+
+/** A 2xx answer: the endpoint accepted the code / token. */
+export const accepted = (o: Pick<Observation, "status">) => o.status >= 200 && o.status < 300;
+
+export interface ReuseCheck {
+  /** The valid value was accepted the first time (else the check says nothing). */
+  firstAccepted: boolean;
+  /** …and accepted again the second time. */
+  reused: boolean;
+}
+
+/**
+ * OTP (US04): how many wrong codes are tolerated before blocking or
+ * invalidation, and — when the user gave a fresh valid code — whether it can
+ * be used twice. A 6-digit code has a million values: without a limit it is
+ * found in hours. Expiry is not measured (it would mean waiting minutes).
+ */
+export function gradeOtp(
+  observations: Observation[],
+  policyMax: number | null,
+  reuse: ReuseCheck | null,
+): { result: TestResult; summary: string; blockedAfter: number | null; invalidated: boolean; notes: string[] } {
+  const expected = policyMax ?? OTP_DEFAULT_MAX;
+  const stop = observations.find((o) => isBlocked(o) || otpInvalidated(o));
+  const blockedAfter = stop?.attempt ?? null;
+  const invalidated = !!stop && otpInvalidated(stop);
+  const notes: string[] = [];
+  let result: TestResult = "pass";
+
+  if (reuse && !reuse.firstAccepted) notes.push("Le code fourni n'a pas été accepté : la réutilisation n'a pas pu être vérifiée.");
+  if (reuse?.firstAccepted && reuse.reused) {
+    result = "fail";
+    notes.push("Un code déjà utilisé est accepté une seconde fois (CWE-294).");
+  } else if (reuse?.firstAccepted) {
+    notes.push("Un code déjà utilisé est refusé.");
+  }
+
+  if (blockedAfter === null) {
+    result = "fail";
+    notes.unshift(`Aucun blocage ni invalidation après ${observations.length} codes faux : un code à 6 chiffres peut être deviné (CWE-307).`);
+  } else {
+    // A refused reuse (or a refused first use) is a failed code too: the
+    // endpoint counts it, so does the grade.
+    const prior = reuse ? (reuse.firstAccepted ? 0 : 1) + (reuse.reused ? 0 : 1) : 0;
+    const tolerated = blockedAfter - 1 + prior;
+    const how = invalidated ? "code invalidé" : "blocage";
+    if (tolerated > expected) {
+      if (result === "pass") result = "warn";
+      notes.unshift(`${how[0]!.toUpperCase()}${how.slice(1)} après ${tolerated} codes faux, au-delà de la politique (${expected}).`);
+    } else {
+      notes.unshift(`${how[0]!.toUpperCase()}${how.slice(1)} après ${tolerated} code${tolerated > 1 ? "s" : ""} faux, conforme à la politique (${expected}).`);
+    }
+  }
+  notes.push("Expiration du code non mesurée (elle demande d'attendre la durée de validité).");
+  return { result, summary: notes.join(" "), blockedAfter, invalidated, notes };
+}
+
+/**
+ * Password reset (§4.3, §4.4): requests for the test account are limited,
+ * the answer does not reveal whether an account exists, and — when the user
+ * gave an already used reset token — that token is refused.
+ */
+export function gradeReset(p: {
+  requests: Observation[];
+  policyMax: number | null;
+  enumeration: { result: TestResult; signals: string[] } | null;
+  usedToken: { accepted: boolean } | null;
+  tokenBits: number | null;
+}): { result: TestResult; summary: string; blockedAfter: number | null } {
+  const expected = p.policyMax ?? RESET_DEFAULT_MAX;
+  const blockedAfter = firstBlocked(p.requests);
+  const parts: string[] = [];
+  const worst = (a: TestResult, b: TestResult): TestResult => (a === "fail" || b === "fail" ? "fail" : a === "warn" || b === "warn" ? "warn" : "pass");
+  let result: TestResult = "pass";
+
+  if (blockedAfter === null) {
+    result = "fail";
+    parts.push(`Aucune limite après ${p.requests.length} demandes de réinitialisation : la boîte mail de la victime peut être inondée et l'endpoint sert à tester des comptes.`);
+  } else if (blockedAfter - 1 > expected) {
+    result = "warn";
+    parts.push(`Demandes limitées après ${blockedAfter - 1}, au-delà de la politique (${expected}).`);
+  } else {
+    parts.push(`Demandes limitées après ${blockedAfter - 1}, conforme à la politique (${expected}).`);
+  }
+
+  if (p.enumeration) {
+    result = worst(result, p.enumeration.result);
+    parts.push(p.enumeration.signals.length ? `La réponse révèle si un compte existe : ${p.enumeration.signals.join(", ")}.` : "Même réponse pour un compte existant ou non.");
+  }
+  if (p.usedToken) {
+    if (p.usedToken.accepted) {
+      result = "fail";
+      parts.push("Un lien de réinitialisation déjà utilisé est encore accepté.");
+    } else {
+      parts.push("Un lien déjà utilisé est refusé.");
+    }
+  }
+  if (p.tokenBits !== null) {
+    if (p.tokenBits < 128) {
+      result = worst(result, "warn");
+      parts.push(`Jeton d'environ ${p.tokenBits} bits d'entropie : 128 bits au moins sont recommandés (OWASP).`);
+    } else {
+      parts.push(`Jeton d'environ ${p.tokenBits} bits d'entropie.`);
+    }
+  }
+  return { result, summary: parts.join(" "), blockedAfter };
+}
+
+/**
+ * Rough upper bound of a token's entropy from its length and alphabet. Only
+ * the shape is used: the token itself is never stored.
+ */
+export function tokenEntropyBits(token: string): number {
+  const t = token.trim();
+  if (!t) return 0;
+  const alphabet = /^[0-9]+$/.test(t) ? 10 : /^[0-9a-f]+$/i.test(t) ? 16 : /^[A-Za-z0-9_-]+$/.test(t) ? 64 : /^[A-Za-z0-9+/=]+$/.test(t) ? 64 : 94;
+  return Math.floor(t.length * Math.log2(alphabet));
+}

@@ -117,6 +117,27 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 // ── Lancer un test ──
 
+const TEST_LABEL: Record<string, string> = {
+  login_lockout: "Verrouillage",
+  account_enumeration: "Énumération",
+  otp: "Code OTP",
+  reset_password: "Réinitialisation",
+};
+
+const DEFAULT_ENDPOINT: Record<string, string> = {
+  login_lockout: "/api/auth/login",
+  account_enumeration: "/api/auth/login",
+  otp: "/api/auth/verify-otp",
+  reset_password: "/api/auth/forgot-password",
+};
+
+const TEST_NOTE: Record<string, string> = {
+  login_lockout: "Chaque tentative utilise un mot de passe aléatoire : le compte de test sera probablement verrouillé à la fin du test, c'est le résultat attendu.",
+  account_enumeration: "Trois tentatives sur le compte de test et trois sur un compte inexistant, comparées entre elles.",
+  otp: "Des codes faux aléatoires jusqu'au blocage (10 au plus). Avec un code valide tout juste reçu, CodeGate vérifie aussi qu'il ne sert qu'une fois. Le code et les champs supplémentaires sont envoyés, jamais enregistrés. L'expiration du code n'est pas mesurée.",
+  reset_password: "Jusqu'à 8 demandes pour le compte de test (il recevra autant d'e-mails), comparées à un compte inexistant. Avec un jeton déjà utilisé, CodeGate vérifie qu'il est refusé ; s'il était accepté, le mot de passe du compte de test serait changé. Le jeton n'est jamais enregistré.",
+};
+
 function TestRunner({ targets, onDone }: { targets: BruteForceTarget[]; onDone: () => void }) {
   const verified = targets.filter((t) => t.verifiedAt);
   const [form, setForm] = useState({
@@ -127,6 +148,14 @@ function TestRunner({ targets, onDone }: { targets: BruteForceTarget[]; onDone: 
     emailField: "email",
     passwordField: "password",
     maxAttempts: 12,
+    codeField: "code",
+    otpAccountField: "email",
+    validCode: "",
+    extraKey: "",
+    extraValue: "",
+    confirmEndpoint: "",
+    tokenField: "token",
+    usedToken: "",
     confirmProduction: false,
   });
   const [busy, setBusy] = useState(false);
@@ -139,10 +168,17 @@ function TestRunner({ targets, onDone }: { targets: BruteForceTarget[]; onDone: 
     setBusy(true);
     setError(null);
     try {
-      await api("/api/v1/bruteforce/tests", {
-        method: "POST",
-        body: JSON.stringify({ ...form, targetId }),
-      });
+      const { validCode, extraKey, extraValue, confirmEndpoint, usedToken, ...base } = form;
+      // Optional fields are sent only when filled in.
+      const payload = {
+        ...base,
+        targetId,
+        ...(validCode.trim() ? { validCode: validCode.trim() } : {}),
+        ...(extraKey.trim() ? { extraFields: { [extraKey.trim()]: extraValue } } : {}),
+        ...(confirmEndpoint.trim() ? { confirmEndpoint: confirmEndpoint.trim() } : {}),
+        ...(usedToken.trim() ? { usedToken: usedToken.trim() } : {}),
+      };
+      await api("/api/v1/bruteforce/tests", { method: "POST", body: JSON.stringify(payload) });
       onDone();
     } catch (err) {
       setError(errorText(err, "Le test n'a pas pu être lancé."));
@@ -177,14 +213,31 @@ function TestRunner({ targets, onDone }: { targets: BruteForceTarget[]; onDone: 
               <Field label="Type de test">
                 <select
                   value={form.testType}
-                  onChange={(e) => setForm({ ...form, testType: e.target.value })}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      testType: e.target.value,
+                      // Follow the type unless the user typed their own endpoint.
+                      endpoint: Object.values(DEFAULT_ENDPOINT).includes(form.endpoint) ? DEFAULT_ENDPOINT[e.target.value]! : form.endpoint,
+                    })
+                  }
                   className={inputClass}
                 >
                   <option value="login_lockout">Verrouillage du login</option>
                   <option value="account_enumeration">Énumération de comptes</option>
+                  <option value="otp">Code OTP (2FA)</option>
+                  <option value="reset_password">Réinitialisation du mot de passe</option>
                 </select>
               </Field>
-              <Field label="Endpoint de connexion (POST JSON)">
+              <Field
+                label={
+                  form.testType === "otp"
+                    ? "Endpoint de vérification du code (POST JSON)"
+                    : form.testType === "reset_password"
+                      ? "Endpoint de demande de réinitialisation (POST JSON)"
+                      : "Endpoint de connexion (POST JSON)"
+                }
+              >
                 <input
                   required
                   value={form.endpoint}
@@ -201,20 +254,100 @@ function TestRunner({ targets, onDone }: { targets: BruteForceTarget[]; onDone: 
                   className={inputClass}
                 />
               </Field>
-              <Field label="Champ identifiant / champ mot de passe">
-                <div className="flex gap-2">
-                  <input
-                    value={form.emailField}
-                    onChange={(e) => setForm({ ...form, emailField: e.target.value })}
-                    className={`${inputClass} font-mono`}
-                  />
-                  <input
-                    value={form.passwordField}
-                    onChange={(e) => setForm({ ...form, passwordField: e.target.value })}
-                    className={`${inputClass} font-mono`}
-                  />
-                </div>
-              </Field>
+              {form.testType === "otp" ? (
+                <>
+                  <Field label="Champ identifiant (vide si inutile) / champ du code">
+                    <div className="flex gap-2">
+                      <input
+                        value={form.otpAccountField}
+                        onChange={(e) => setForm({ ...form, otpAccountField: e.target.value })}
+                        className={`${inputClass} font-mono`}
+                      />
+                      <input
+                        value={form.codeField}
+                        onChange={(e) => setForm({ ...form, codeField: e.target.value })}
+                        className={`${inputClass} font-mono`}
+                      />
+                    </div>
+                  </Field>
+                  <Field label="Code valide tout juste reçu (facultatif, test de réutilisation)">
+                    <input
+                      value={form.validCode}
+                      onChange={(e) => setForm({ ...form, validCode: e.target.value })}
+                      autoComplete="one-time-code"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </Field>
+                  <Field label="Champ supplémentaire (facultatif, ex. identifiant de défi)">
+                    <div className="flex gap-2">
+                      <input
+                        value={form.extraKey}
+                        onChange={(e) => setForm({ ...form, extraKey: e.target.value })}
+                        placeholder="challengeId"
+                        className={`${inputClass} font-mono`}
+                      />
+                      <input
+                        value={form.extraValue}
+                        onChange={(e) => setForm({ ...form, extraValue: e.target.value })}
+                        placeholder="valeur"
+                        className={`${inputClass} font-mono`}
+                      />
+                    </div>
+                  </Field>
+                </>
+              ) : form.testType === "reset_password" ? (
+                <>
+                  <Field label="Champ identifiant">
+                    <input
+                      value={form.emailField}
+                      onChange={(e) => setForm({ ...form, emailField: e.target.value })}
+                      className={`${inputClass} font-mono`}
+                    />
+                  </Field>
+                  <Field label="Endpoint de nouveau mot de passe (facultatif)">
+                    <input
+                      value={form.confirmEndpoint}
+                      onChange={(e) => setForm({ ...form, confirmEndpoint: e.target.value })}
+                      placeholder="/api/auth/reset-password"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </Field>
+                  <Field label="Jeton déjà utilisé (facultatif) / champ du jeton / champ du mot de passe">
+                    <div className="flex gap-2">
+                      <input
+                        value={form.usedToken}
+                        onChange={(e) => setForm({ ...form, usedToken: e.target.value })}
+                        className={`${inputClass} font-mono`}
+                      />
+                      <input
+                        value={form.tokenField}
+                        onChange={(e) => setForm({ ...form, tokenField: e.target.value })}
+                        className={`${inputClass} w-24 font-mono`}
+                      />
+                      <input
+                        value={form.passwordField}
+                        onChange={(e) => setForm({ ...form, passwordField: e.target.value })}
+                        className={`${inputClass} w-28 font-mono`}
+                      />
+                    </div>
+                  </Field>
+                </>
+              ) : (
+                <Field label="Champ identifiant / champ mot de passe">
+                  <div className="flex gap-2">
+                    <input
+                      value={form.emailField}
+                      onChange={(e) => setForm({ ...form, emailField: e.target.value })}
+                      className={`${inputClass} font-mono`}
+                    />
+                    <input
+                      value={form.passwordField}
+                      onChange={(e) => setForm({ ...form, passwordField: e.target.value })}
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+                </Field>
+              )}
               {form.testType === "login_lockout" ? (
                 <Field label="Tentatives maximum (1–20)">
                   <input
@@ -228,10 +361,7 @@ function TestRunner({ targets, onDone }: { targets: BruteForceTarget[]; onDone: 
                 </Field>
               ) : null}
             </div>
-            <p className="text-xs text-muted-foreground">
-              Chaque tentative utilise un mot de passe aléatoire : le compte de test sera
-              probablement verrouillé à la fin du test, c&apos;est le résultat attendu.
-            </p>
+            <p className="text-xs text-muted-foreground">{TEST_NOTE[form.testType]}</p>
             {target?.environment === "production" ? (
               <label className="flex items-start gap-2 text-sm">
                 <input
@@ -284,7 +414,7 @@ function Results({ tests }: { tests: BruteForceTestRow[] }) {
                       {RESULT_LABEL[t.result]}
                     </span>
                     <span className="text-sm font-medium">
-                      {t.testType === "login_lockout" ? "Verrouillage" : "Énumération"}
+                      {TEST_LABEL[t.testType] ?? t.testType}
                     </span>
                     <span className="font-mono text-xs text-muted-foreground">
                       {t.target.origin}

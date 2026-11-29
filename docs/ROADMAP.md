@@ -55,7 +55,8 @@ Avancement par rapport au plan Phase 1 du cahier des charges §14.
 - [x] Analyse des PR sans Redis (`ANALYSIS_MODE=inline`, idempotence en base)
 - [x] **Infra Shield** : agent VPS en lecture seule, règles ports/SSH/firewall/Docker/mises à jour, score, page Serveurs
 - [x] **BruteForce Shield** : verrouillage progressif compte + IP sur l'auth CodeGate, politiques, cibles vérifiées, tests login / énumération
-- [ ] BruteForce Shield (suite) : tests OTP et reset password, CAPTCHA après N échecs
+- [x] BruteForce Shield (suite) : test OTP (codes faux tolérés avant blocage ou invalidation, réutilisation d'un code valide) et test de réinitialisation (limite des demandes, énumération, jeton déjà utilisé, entropie du jeton) ; bac à sable local vulnérable / durci dans les tests
+- [ ] BruteForce Shield (reste) : CAPTCHA après N échecs, expiration de l'OTP mesurée, simulation d'attaque distribuée, abus d'API
 - [x] **Backup Shield** : déclaration des exécutions, chiffrement / SHA-256 / rétention / immutabilité, revérification d'intégrité, restauration PostgreSQL isolée, score de récupération, découverte dans l'agent
 - [ ] Backup Shield (suite) : restauration MySQL / MongoDB, alerte proactive « sauvegarde manquante » (cron), lecture directe des réglages S3 Object Lock
 - [x] Écran « Connecter GitHub » (installation, choix des dépôts, révocation) — reste : créer l'App GitHub et renseigner ses clés en production

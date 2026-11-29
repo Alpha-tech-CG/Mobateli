@@ -9,10 +9,15 @@ import type { AppConfig } from "../config.js";
 import { recordAudit } from "../lib/audit.js";
 import { notifySlack } from "../lib/notify.js";
 import {
+  accepted,
   firstBlocked,
   gradeEnumeration,
   gradeLockout,
+  gradeOtp,
+  gradeReset,
   isBlocked,
+  otpInvalidated,
+  tokenEntropyBits,
   type Observation,
 } from "../analysis/bruteforce.js";
 import {
@@ -22,6 +27,8 @@ import {
   newVerificationToken,
   nonExistentAccount,
   runLockoutProbe,
+  runOtpProbe,
+  runResetProbe,
   verifyOwnership,
 } from "../lib/bruteforce-runner.js";
 
@@ -273,6 +280,69 @@ export async function bruteForceRoutes(app: FastifyInstance, config: AppConfig) 
           scopeProbe: scopeProbe ? slim(scopeProbe) : null,
           retryAfter: observations.at(-1)?.retryAfter ?? null,
         };
+      } else if (body.testType === "otp") {
+        // The valid code and the extra fields (challenge id…) are sent, never stored.
+        const run = await runOtpProbe(
+          {
+            origin: target.origin,
+            endpoint: body.endpoint,
+            accountField: body.otpAccountField || null,
+            codeField: body.codeField,
+            extra: body.extraFields,
+          },
+          body.testAccount,
+          Math.min(body.maxAttempts, 10),
+          (o) => isBlocked(o) || otpInvalidated(o),
+          body.validCode ?? null,
+        );
+        const reuse = run.reuse ? { firstAccepted: accepted(run.reuse.first), reused: accepted(run.reuse.second) } : null;
+        const otp = gradeOtp(run.wrong, policy?.maxAttempts ?? null, reuse);
+        attempts = run.wrong.length + (run.reuse ? 2 : 0);
+        blockedAfter = otp.blockedAfter;
+        graded = otp;
+        evidence = {
+          observations: run.wrong.map(slim),
+          invalidated: otp.invalidated,
+          reuse: run.reuse ? { first: slim(run.reuse.first), second: slim(run.reuse.second), ...reuse } : null,
+          extraFields: Object.keys(body.extraFields),
+        };
+      } else if (body.testType === "reset_password") {
+        const run = await runResetProbe(
+          {
+            origin: target.origin,
+            endpoint: body.endpoint,
+            accountField: body.emailField,
+            confirmEndpoint: body.confirmEndpoint ?? null,
+            tokenField: body.tokenField,
+            passwordField: body.passwordField,
+          },
+          body.testAccount,
+          Math.min(body.maxAttempts, 8),
+          isBlocked,
+          body.usedToken ?? null,
+        );
+        // Enumeration: only the pairs answered before any limit kicked in.
+        const pairs = run.missing
+          .map((m, i) => [run.requests[i], m] as const)
+          .filter((p): p is readonly [Observation, Observation] => !!p[0] && !isBlocked(p[0]) && !isBlocked(p[1]));
+        const enumeration = pairs.length >= 2 ? gradeEnumeration(pairs.map((p) => p[0]), pairs.map((p) => p[1])) : null;
+        const reset = gradeReset({
+          requests: run.requests,
+          policyMax: policy?.maxAttempts ?? null,
+          enumeration,
+          usedToken: run.usedToken ? { accepted: accepted(run.usedToken) } : null,
+          tokenBits: body.usedToken ? tokenEntropyBits(body.usedToken) : null,
+        });
+        attempts = run.requests.length + run.missing.length + (run.usedToken ? 1 : 0);
+        blockedAfter = reset.blockedAfter;
+        graded = reset;
+        evidence = {
+          observations: run.requests.map(slim),
+          missing: run.missing.map(slim),
+          signals: enumeration?.signals ?? null,
+          usedToken: run.usedToken ? { ...slim(run.usedToken), accepted: accepted(run.usedToken), entropyBits: tokenEntropyBits(body.usedToken!) } : null,
+          confirmEndpoint: body.confirmEndpoint ?? null,
+        };
       } else {
         const existing: Observation[] = [];
         const missing: Observation[] = [];
@@ -329,7 +399,12 @@ export async function bruteForceRoutes(app: FastifyInstance, config: AppConfig) 
 
       if (graded.result === "fail") {
         await notifySlack(orgId, config.ENCRYPTION_KEY, {
-          title: "Endpoint vulnérable au brute force",
+          title:
+            body.testType === "otp"
+              ? "Code OTP vulnérable au brute force"
+              : body.testType === "reset_password"
+                ? "Réinitialisation de mot de passe vulnérable"
+                : "Endpoint vulnérable au brute force",
           severity: "critical",
           repository: `${target.name} ${body.endpoint}`,
           detail: graded.summary,

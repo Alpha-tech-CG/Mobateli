@@ -446,20 +446,35 @@ export const createBruteForceTargetSchema = z.object({
 });
 export type CreateBruteForceTargetInput = z.infer<typeof createBruteForceTargetSchema>;
 
-export const BRUTEFORCE_TEST_TYPES = ["login_lockout", "account_enumeration"] as const;
+export const BRUTEFORCE_TEST_TYPES = ["login_lockout", "account_enumeration", "otp", "reset_password"] as const;
 
-export const runBruteForceTestSchema = z.object({
-  targetId: z.string().uuid(),
-  testType: z.enum(BRUTEFORCE_TEST_TYPES),
-  endpoint: endpointPath,
-  /** A dedicated test account — never a real user's (US03). */
-  testAccount: z.string().min(1).max(320),
-  emailField: z.string().min(1).max(50).default("email"),
-  passwordField: z.string().min(1).max(50).default("password"),
-  maxAttempts: z.number().int().min(1).max(20).default(12),
-  /** Mandatory acknowledgement when the target is a production environment. */
-  confirmProduction: z.boolean().default(false),
-});
+const fieldName = z.string().regex(/^[\w.-]{1,50}$/, "Nom de champ invalide");
+
+export const runBruteForceTestSchema = z
+  .object({
+    targetId: z.string().uuid(),
+    testType: z.enum(BRUTEFORCE_TEST_TYPES),
+    endpoint: endpointPath,
+    /** A dedicated test account — never a real user's (US03). */
+    testAccount: z.string().min(1).max(320),
+    emailField: fieldName.default("email"),
+    passwordField: fieldName.default("password"),
+    maxAttempts: z.number().int().min(1).max(20).default(12),
+    /** OTP: field of the code; empty account field = the endpoint does not take one. */
+    codeField: fieldName.default("code"),
+    otpAccountField: z.union([fieldName, z.literal("")]).default("email"),
+    /** OTP: a fresh valid code, to check it cannot be used twice. Never stored. */
+    validCode: z.string().regex(/^[A-Za-z0-9]{4,12}$/, "Code invalide").optional(),
+    /** OTP: constant fields the endpoint needs (challenge id…). Never stored. */
+    extraFields: z.record(fieldName, z.string().max(500)).refine((r) => Object.keys(r).length <= 5, "5 champs au plus").default({}),
+    /** Reset: endpoint that sets the new password, and an already used token. Never stored. */
+    confirmEndpoint: endpointPath.optional(),
+    tokenField: fieldName.default("token"),
+    usedToken: z.string().min(8).max(500).optional(),
+    /** Mandatory acknowledgement when the target is a production environment. */
+    confirmProduction: z.boolean().default(false),
+  })
+  .refine((v) => !v.usedToken || v.confirmEndpoint, { path: ["confirmEndpoint"], message: "Endpoint de confirmation requis avec un jeton" });
 export type RunBruteForceTestInput = z.infer<typeof runBruteForceTestSchema>;
 
 // ─── Backup Shield (extension §5) ─────────────────────────
