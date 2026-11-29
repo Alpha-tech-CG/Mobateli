@@ -45,6 +45,10 @@ Copier `.env.example` → `.env` et renseigner au minimum `DATABASE_URL`, `JWT_S
 | `VERCEL_WEBHOOK_SECRET` | — | vérification du webhook Vercel |
 | `PUBLIC_API_URL` | — | base publique de l'API (URLs SAML SP), défaut `http://localhost:4000` |
 | `NEXT_PUBLIC_API_URL` | — | (web) URL de l'API, défaut `http://127.0.0.1:4000` |
+| `SENTRY_DSN` / `SENTRY_ENVIRONMENT` | — | remontée d'erreurs Sentry de l'API (et du serveur Next.js) — voir §12 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | — | export des traces OpenTelemetry (OTLP/HTTP) — voir §12 |
+| `METRICS_TOKEN` / `WORKER_METRICS_PORT` | — | `/metrics` Prometheus protégé par jeton — voir §12 |
+| `NEXT_PUBLIC_SENTRY_DSN` / `NEXT_PUBLIC_SENTRY_ENVIRONMENT` | — | (web) Sentry côté navigateur, lu au build |
 
 > `127.0.0.1` est préféré à `localhost` dans `DATABASE_URL` (évite une résolution IPv6 capricieuse sous Windows).
 
@@ -176,3 +180,51 @@ Le **schema-engine** de Prisma (migrations) reste capricieux dans cet environnem
 - TypeScript strict partout (`tsconfig.base.json`, `exactOptionalPropertyTypes`).
 - `pnpm -r typecheck` vérifie tous les paquets.
 - Fins de ligne normalisées en LF (`.gitattributes`).
+
+## 12. Observabilité (§9.5, §13.1)
+
+Trois briques indépendantes, **chacune désactivée tant que sa variable est absente ou vide** : rien n'est chargé, envoyé ni exposé sinon (les SDK sont importés à la demande).
+
+| Brique | Variables | Ce qui est collecté |
+|---|---|---|
+| Erreurs (Sentry) | `SENTRY_DSN`, `SENTRY_ENVIRONMENT` (API, serveur Next.js) ; `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_SENTRY_ENVIRONMENT` (navigateur, lues au build) | erreurs 500 de l'API, échecs d'analyse de PR (dernière tentative seulement), erreurs de rendu et de route handlers Next.js, erreurs non rattrapées du navigateur |
+| Traces (OpenTelemetry) | `OTEL_EXPORTER_OTLP_ENDPOINT` (URL de base du collecteur ; les spans partent vers `<endpoint>/v1/traces`), `OTEL_SERVICE_NAME` (défaut `codegate-api`, le worker ajoute `-worker`), `OTEL_EXPORTER_OTLP_HEADERS` (en-têtes du collecteur, ex. clé d'API) | une span serveur par requête HTTP (contexte W3C `traceparent` repris), les requêtes Prisma, les appels sortants (GitHub, GitLab…), et l'analyse de PR : `pr.analysis` → `pr.analysis.fetch_diff`, `pr.analysis.analyze` (une span par moteur, `analysis.engine.<id>`), `pr.analysis.persist`, `pr.analysis.feedback`. Le contexte traverse la file BullMQ : webhook et analyse forment une seule trace |
+| Métriques (Prometheus) | `METRICS_TOKEN` (≥ 24 caractères), `WORKER_METRICS_PORT` | voir ci-dessous |
+
+### Nettoyage des données (§10.3)
+
+Avant tout envoi à Sentry, `apps/api/src/lib/telemetry/scrub.ts` retire les corps de requête, cookies, variables locales, l'e-mail et l'IP de l'utilisateur (seul son id reste), ne garde qu'une liste blanche d'en-têtes (pas d'`Authorization`, de `Cookie` ni de signatures de webhooks), remplace toute valeur rangée sous une clé sensible (`password`, `token`, `secret`, `apiKey`…) et masque dans le texte libre les formes connues de secrets : bearer, JWT, jetons GitHub/GitLab/AWS/Slack/Stripe/Google/Resend, clés CodeGate `cgk_`, clés privées PEM, identifiants dans une URL, paramètres `?token=` / `?code=`… La collecte à la source est aussi coupée (`dataCollection`). Les spans ne portent que le chemin (jamais la query string), les URL sortantes y sont nettoyées, et Prisma n'y met pas les valeurs des paramètres SQL.
+
+Le web, déployé hors du workspace, embarque une copie **identique** du nettoyeur (`apps/web/src/lib/sentry-scrub.ts`) ; un test échoue si les deux divergent : modifier `scrub.ts`, puis le recopier.
+
+### Métriques
+
+`GET /metrics` (API) exige `Authorization: Bearer $METRICS_TOKEN` (401 sinon ; sans jeton configuré, la route n'existe pas). En mode `queue`, l'analyse tourne dans le worker : définir `WORKER_METRICS_PORT` pour qu'il expose son propre `/metrics` (même jeton), et le scraper aussi.
+
+| Métrique | Type | Usage |
+|---|---|---|
+| `codegate_pr_analysis_first_result_seconds{mode}` | histogramme | réception du webhook → décision enregistrée (objectif < 30 s : bucket `le="30"`) |
+| `codegate_pr_analysis_full_seconds{mode}` | histogramme | réception → fin, retour GitHub/GitLab compris (objectif < 3 min : bucket `le="180"`) |
+| `codegate_pr_analysis_stage_seconds{stage}` | histogramme | `fetch_diff`, `analyze`, `persist`, `feedback` |
+| `codegate_pr_analysis_total{outcome}` | compteur | `completed`, `escalated`, `failed` |
+| `codegate_scan_duration_seconds{kind,engine,status}` | histogramme | durée de chaque moteur (secrets, SAST, SCA, Semgrep…) et son statut |
+| `codegate_queue_depth{queue,state}` | jauge | travaux `waiting` / `active` / `delayed` / `failed` (BullMQ) ; en mode `inline`, analyses en cours dans l'instance |
+| `codegate_webhook_failures_total{provider,status_code}` | compteur | webhooks refusés (signature, JSON, non configuré) ou en erreur |
+| `codegate_http_request_duration_seconds{method,route,status_code}` | histogramme | latence de l'API par motif de route |
+| `codegate_process_*`, `codegate_nodejs_*` | divers | processus Node.js (CPU, mémoire, boucle d'événements) |
+
+Exemple de scrape :
+
+```yaml
+scrape_configs:
+  - job_name: codegate-api
+    scheme: https
+    authorization: { credentials_file: /etc/prometheus/codegate-metrics-token }
+    static_configs: [{ targets: ["api.codegate.example"] }]
+```
+
+Les règles d'alerte correspondant aux objectifs §13.1 sont dans [`docs/observability/prometheus-alerts.yml`](observability/prometheus-alerts.yml).
+
+> Sur Vercel, chaque instance serverless a ses propres compteurs et peut être recyclée : `/metrics` n'y donne qu'une vue partielle. Pour les métriques, préférer le déploiement avec worker. Les traces et Sentry fonctionnent partout (envoi forcé avant la mise en veille de l'instance).
+
+Essai en local : générer un jeton (`node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`), le mettre dans `METRICS_TOKEN`, puis `curl -H "Authorization: Bearer <jeton>" http://127.0.0.1:4000/metrics`. Pour les traces, un Jaeger local suffit : `docker run --rm -p 16686:16686 -p 4318:4318 jaegertracing/all-in-one`, puis `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`.

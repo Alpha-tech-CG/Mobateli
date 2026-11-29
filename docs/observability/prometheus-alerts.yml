@@ -1,0 +1,52 @@
+# Règles d'alerte Prometheus pour CodeGate (cahier des charges §13.1).
+# À charger dans Prometheus (rule_files) ou à importer dans Grafana Alerting.
+# Les seuils reprennent les objectifs du cahier : premier résultat < 30 s,
+# analyse complète < 3 min.
+groups:
+  - name: codegate-analyse-pr
+    rules:
+      - alert: CodeGatePremierResultatLent
+        # Moins de 95 % des PR ont leur premier résultat en moins de 30 s.
+        expr: |
+          sum(rate(codegate_pr_analysis_first_result_seconds_bucket{le="30"}[15m]))
+            / sum(rate(codegate_pr_analysis_first_result_seconds_count[15m])) < 0.95
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Premier résultat d'analyse de PR au-delà de 30 s pour plus de 5 % des PR"
+      - alert: CodeGateAnalyseCompleteLente
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(codegate_pr_analysis_full_seconds_bucket[15m]))) > 180
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "p95 de l'analyse complète de PR au-delà de 3 min"
+      - alert: CodeGateAnalysesEnEchec
+        expr: sum(increase(codegate_pr_analysis_total{outcome="failed"}[15m])) > 3
+        labels: { severity: critical }
+        annotations:
+          summary: "Plusieurs analyses de PR en échec sur 15 min"
+      - alert: CodeGateFileAnalyseSaturee
+        expr: sum(codegate_queue_depth{state="waiting"}) > 50
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Plus de 50 analyses en attente depuis 10 min (workers insuffisants ?)"
+  - name: codegate-webhooks
+    rules:
+      - alert: CodeGateWebhooksEnEchec
+        # 401 = signature invalide (secret désaligné ou tentative), 5xx = erreur de traitement.
+        expr: sum by (provider, status_code) (increase(codegate_webhook_failures_total[10m])) > 5
+        labels: { severity: warning }
+        annotations:
+          summary: "Webhooks {{ $labels.provider }} refusés ({{ $labels.status_code }})"
+  - name: codegate-api
+    rules:
+      - alert: CodeGateErreursApi
+        expr: |
+          sum(rate(codegate_http_request_duration_seconds_count{status_code=~"5.."}[5m]))
+            / sum(rate(codegate_http_request_duration_seconds_count[5m])) > 0.02
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "Plus de 2 % de réponses 5xx sur l'API"
