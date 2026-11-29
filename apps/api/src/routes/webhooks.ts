@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { countWebhookFailure } from "../lib/telemetry/prometheus.js";
 import { createHash } from "node:crypto";
 import { prisma } from "@codegate/db";
 import type { AppConfig } from "../config.js";
@@ -393,6 +394,15 @@ export async function webhookRoutes(
     { parseAs: "buffer" },
     (_req, body, done) => done(null, body),
   );
+
+  // Refused or failed deliveries (bad signature, bad JSON, handler error,
+  // provider not configured): one counter per provider and status, for the
+  // "webhooks en échec" alert (cahier §13.1).
+  app.addHook("onResponse", async (req, reply) => {
+    if (reply.statusCode < 400) return;
+    const provider = /^\/webhooks\/([a-z]+)/.exec(req.routeOptions.url ?? "")?.[1] ?? "unknown";
+    countWebhookFailure(provider, reply.statusCode);
+  });
 
   app.post("/webhooks/github", async (req, reply) => {
     const webhookSecret = (await getGithubSettings(config))?.webhookSecret;
