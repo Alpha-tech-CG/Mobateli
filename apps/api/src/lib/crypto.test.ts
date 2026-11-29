@@ -124,7 +124,7 @@ function fakeKms(keyId: string) {
   const client: KmsClientLike = {
     async send(cmd: unknown) {
       if (cmd instanceof GenerateDataKeyCommand) {
-        calls.push({ name: "GenerateDataKey", input: cmd.input as Record<string, unknown> });
+        calls.push({ name: "GenerateDataKey", input: cmd.input as unknown as Record<string, unknown> });
         assert.equal(cmd.input.KeyId, keyId);
         assert.equal(cmd.input.KeySpec, "AES_256");
         const plaintext = randomBytes(32);
@@ -135,7 +135,7 @@ function fakeKms(keyId: string) {
         return { Plaintext: new Uint8Array(plaintext), CiphertextBlob: new Uint8Array(blob), KeyId: keyId };
       }
       if (cmd instanceof DecryptCommand) {
-        calls.push({ name: "Decrypt", input: cmd.input as Record<string, unknown> });
+        calls.push({ name: "Decrypt", input: cmd.input as unknown as Record<string, unknown> });
         const blob = Buffer.from(cmd.input.CiphertextBlob!);
         const d = createDecipheriv("aes-256-gcm", master, blob.subarray(0, 12));
         d.setAAD(Buffer.from(JSON.stringify(cmd.input.EncryptionContext)));
