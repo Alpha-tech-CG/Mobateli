@@ -102,6 +102,19 @@ test("keyring: tampered v2 ciphertexts are rejected (body, wrapped key, key refe
   await assert.rejects(ring.open("cg2.local-k2.only-three"), /malformed/);
 });
 
+test("keyring: v2 body or wrapped key with a truncated auth tag is rejected", async () => {
+  const ring = await buildKeyring({ ENCRYPTION_KEY: b64(K1), ENCRYPTION_KEY_ID: "k1" });
+  const [v, ref, wrapped, body] = (await ring.seal("")).split(".") as [string, string, string, string];
+  // Empty secret: the body is iv + tag only; cut it inside the tag.
+  for (const len of [0, 12, 16, 20, 27]) {
+    const short = Buffer.from(body, "base64url").subarray(0, len).toString("base64url");
+    await assert.rejects(ring.open([v, ref, wrapped, short].join(".")), `body length ${len}`);
+  }
+  // Wrapped DEK left with a 12-byte tag.
+  const w = Buffer.from(wrapped, "base64url");
+  await assert.rejects(ring.open([v, ref, w.subarray(0, w.length - 4).toString("base64url"), body].join(".")));
+});
+
 test("keyring: duplicate or invalid key ids are refused at boot", async () => {
   await assert.rejects(buildKeyring({ ENCRYPTION_KEY: b64(K1), ENCRYPTION_KEY_ID: "k1", ENCRYPTION_KEYS_PREVIOUS: `k1:${b64(K2)}` }), /duplicate/);
   assert.throws(() => new LocalKeyProvider({ id: "bad.id", key: K1 }), /invalid key id/);
@@ -137,7 +150,10 @@ function fakeKms(keyId: string) {
       if (cmd instanceof DecryptCommand) {
         calls.push({ name: "Decrypt", input: cmd.input as unknown as Record<string, unknown> });
         const blob = Buffer.from(cmd.input.CiphertextBlob!);
-        const d = createDecipheriv("aes-256-gcm", master, blob.subarray(0, 12));
+        // Like the real code: a blob too short for a full 16-byte tag is refused,
+        // and the tag length is pinned so a truncated tag cannot authenticate.
+        if (blob.length < 12 + 16) throw new Error("InvalidCiphertextException");
+        const d = createDecipheriv("aes-256-gcm", master, blob.subarray(0, 12), { authTagLength: 16 });
         d.setAAD(Buffer.from(JSON.stringify(cmd.input.EncryptionContext)));
         d.setAuthTag(blob.subarray(blob.length - 16));
         const plaintext = Buffer.concat([d.update(blob.subarray(12, blob.length - 16)), d.final()]);
