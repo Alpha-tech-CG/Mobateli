@@ -24,9 +24,9 @@ export function BackupInstall({ token }: { token: string }) {
       title: "À la fin de votre script de sauvegarde (adaptez les options à votre stockage)",
       text:
         `${env} codegate-backup --token-file /etc/codegate/backup.token report \\\n` +
-        `  --file /var/backups/app.dump.age --storage-provider s3 --storage-location offsite \\\n` +
-        `  --in-transit tls1.3 --key-location external_kms --immutable yes \\\n` +
-        `  --versioning yes --separate-account yes --retention-days 90`,
+        `  --file /var/backups/app.dump.age --storage-location offsite --in-transit tls1.3 \\\n` +
+        `  --key-location external_kms --separate-account yes \\\n` +
+        `  --s3-bucket mes-sauvegardes  # Object Lock, rétention et versioning lus sur le bucket (AWS CLI)`,
     },
     {
       title: "Chaque semaine : intégrité d'une copie re-téléchargée + restauration isolée",

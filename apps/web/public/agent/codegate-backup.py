@@ -6,6 +6,7 @@ and tests restores in a throwaway, network-isolated container. CodeGate only
 ever receives metadata (hash, size, protections, timings) — never the backup.
 
   report       after each backup: hash + detected encryption + protections
+               (--s3-bucket: Object Lock and versioning read from the bucket)
   verify       re-hash a stored copy and compare with the recorded backups
   restore-test restore a PostgreSQL, MySQL/MariaDB or MongoDB dump into a
                disposable container (--network none, random password,
@@ -30,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DEFAULT_URL = "https://codegate-api.vercel.app"
 
 
@@ -102,6 +103,60 @@ def post(args, path, payload):
 
 # ── report ──
 
+def aws_json(args, *cmd):
+    """Run the AWS CLI (credentials from its usual chain); None + reason on failure."""
+    base = ["aws", "--output", "json"]
+    if args.s3_endpoint:
+        base += ["--endpoint-url", args.s3_endpoint]
+    if args.s3_region:
+        base += ["--region", args.s3_region]
+    try:
+        r = subprocess.run([*base, *cmd], capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)[:200]
+    if r.returncode != 0:
+        return None, r.stderr.strip()[:300]
+    try:
+        return json.loads(r.stdout or "{}"), None
+    except ValueError:
+        return None, "réponse illisible"
+
+
+def read_s3_bucket(args):
+    """Object Lock, default retention and versioning, as the bucket states them.
+
+    Object Lock without a default retention protects nothing unless the backup
+    tool locks each object itself: it is reported as not immutable.
+    """
+    if not shutil.which("aws"):
+        sys.exit("CodeGate: --s3-bucket demande l'AWS CLI (aws) sur ce serveur.")
+    facts, notes = {}, []
+    bucket = args.s3_bucket
+    lock, err = aws_json(args, "s3api", "get-object-lock-configuration", "--bucket", bucket)
+    if lock is not None:
+        conf = lock.get("ObjectLockConfiguration", {})
+        rule = conf.get("Rule", {}).get("DefaultRetention", {})
+        enabled = conf.get("ObjectLockEnabled") == "Enabled"
+        facts["immutable"] = enabled and bool(rule)
+        if enabled and not rule:
+            notes.append("Object Lock activé sans rétention par défaut : seuls les objets verrouillés un par un sont protégés.")
+        if rule:
+            days = rule.get("Days") or (rule.get("Years") or 0) * 365
+            facts["retentionDays"] = days or None
+            if rule.get("Mode") == "GOVERNANCE":
+                notes.append("Mode GOVERNANCE : un compte disposant de s3:BypassGovernanceRetention peut supprimer les sauvegardes (COMPLIANCE ne le permet à personne).")
+    elif "ObjectLockConfigurationNotFound" in (err or ""):
+        facts["immutable"] = False
+    else:
+        notes.append(f"Object Lock illisible ({err}) : valeur déclarée conservée.")
+    ver, err = aws_json(args, "s3api", "get-bucket-versioning", "--bucket", bucket)
+    if ver is not None:
+        facts["versioning"] = ver.get("Status") == "Enabled"
+    else:
+        notes.append(f"Versioning illisible ({err}) : valeur déclarée conservée.")
+    return facts, notes
+
+
 def cmd_report(args):
     payload = {
         "finishedAt": now_iso(),
@@ -133,6 +188,20 @@ def cmd_report(args):
     if args.encryption:
         payload["encrypted"] = args.encryption != "none"
         payload["encryptionAlgorithm"] = None if args.encryption == "none" else args.encryption
+    if args.s3_bucket:
+        facts, notes = read_s3_bucket(args)
+        for key, label in (("immutable", "--immutable"), ("versioning", "--versioning")):
+            declared = payload[key]
+            if key in facts and declared is not None and declared != facts[key]:
+                print(f"CodeGate: {label} déclaré « {'yes' if declared else 'no'} » mais le bucket dit "
+                      f"« {'yes' if facts[key] else 'no'} » : la valeur lue est retenue.", file=sys.stderr)
+        # What the bucket says wins over what was declared.
+        payload.update({k: v for k, v in facts.items() if k != "retentionDays"})
+        if facts.get("retentionDays") and payload["retentionDays"] is None:
+            payload["retentionDays"] = facts["retentionDays"]
+        payload["storageProvider"] = payload["storageProvider"] or "s3"
+        for n in notes:
+            print("CodeGate: " + n, file=sys.stderr)
     res = post(args, "/api/v1/backups/agent/run", payload)
     print(f"CodeGate: exécution déclarée — score de récupération {res.get('score')}/100 "
           f"({res.get('status')}).")
@@ -404,6 +473,9 @@ def main():
     r.add_argument("--versioning", choices=["yes", "no", "unknown"], default="unknown")
     r.add_argument("--separate-account", choices=["yes", "no", "unknown"], default="unknown")
     r.add_argument("--retention-days", type=int)
+    r.add_argument("--s3-bucket", help="lire Object Lock, rétention et versioning sur ce bucket (AWS CLI)")
+    r.add_argument("--s3-endpoint", help="endpoint S3 compatible (MinIO, Scaleway, OVH…)")
+    r.add_argument("--s3-region")
     r.set_defaults(func=cmd_report)
 
     v = sub.add_parser("verify", help="revérifier une copie stockée")

@@ -10,7 +10,7 @@ export const AGENT_RELEASE = {
 } as const;
 
 export const BACKUP_RELEASE = {
-  version: "1.1.0",
+  version: "1.2.0",
   file: "codegate-backup.py",
-  sha256: "eba5e800dd269d12a93ba623ef1e7a8d8e811d47669e7c60bf8b70c4bdf22332",
+  sha256: "459df37923440b452749e22c536d86c15af2aa5e4feb026cccaa95163a4cd2da",
 } as const;
