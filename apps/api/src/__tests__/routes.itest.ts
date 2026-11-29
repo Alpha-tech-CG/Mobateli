@@ -2708,4 +2708,88 @@ test("billing: limits, Checkout, Portal and an idempotent signed webhook", async
   } finally {
     await billingApp.close();
   }
+test("server agent 2.1: package versions matched against OSV feed the hub; auth.log events open AUTH-001", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const { osvTransport } = await import("../analysis/infra-packages.js");
+  const org = await newOrg("it-agent-logs");
+  const con = await app.inject({ method: "POST", url: "/api/v1/servers/connect", headers: org.headers, payload: { name: "web1", environment: "production" } });
+  assert.equal(con.statusCode, 201);
+  const agent = { authorization: `Bearer ${con.json().agentToken as string}` };
+
+  // ── Phase B: versions read from dpkg, matched with a recorded OSV answer (no network) ──
+  const realFetch = osvTransport.fetch;
+  osvTransport.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/querybatch")) return new Response(JSON.stringify({ results: [{ vulns: [{ id: "DSA-5724-1" }] }] }), { status: 200 });
+    if (url.includes("/vulns/DSA-5724-1")) {
+      return new Response(JSON.stringify({ id: "DSA-5724-1", aliases: ["CVE-2024-6387"], affected: [{ package: { name: "openssh" }, ranges: [{ events: [{ introduced: "0" }, { fixed: "1:9.2p1-2+deb12u3" }] }] }] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const report = {
+      agentVersion: "2.1.0",
+      hostname: "web1",
+      os: "Debian GNU/Linux 12",
+      listening: [{ proto: "tcp", address: "0.0.0.0", port: 22, process: "sshd" }],
+      ssh: null,
+      firewall: { ufw: "active", nftablesRules: null, iptablesRules: null },
+      bruteforce: { fail2ban: true, crowdsec: false },
+      docker: null,
+      updates: { manager: "apt", pendingSecurity: 0, autoUpdates: true },
+      packages: {
+        host: { distro: { id: "debian", versionId: "12" }, manager: "dpkg", items: [{ name: "openssh-server", source: "openssh", version: "1:9.2p1-2+deb12u2" }] },
+        containers: [],
+      },
+    };
+    const sent = await app.inject({ method: "POST", url: "/api/v1/agent/report", headers: agent, payload: report });
+    assert.equal(sent.statusCode, 202);
+    assert.equal(sent.json().packageVulns, 1);
+    const vuln = await prisma.vulnerability.findFirstOrThrow({ where: { ruleId: "INFRA_PACKAGE_VULNERABLE", scopeKey: `pkg:${con.json().server.id as string}` } });
+    assert.equal(vuln.source, "infra");
+    assert.equal(vuln.exposure, "public");
+    assert.equal(vuln.assurance, "verified"); // read from the package database, not a banner
+
+    // OSV down on the next report: the open vulnerability is kept, not closed.
+    osvTransport.fetch = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
+    assert.equal((await app.inject({ method: "POST", url: "/api/v1/agent/report", headers: agent, payload: report })).statusCode, 202);
+    assert.equal((await prisma.vulnerability.findUniqueOrThrow({ where: { id: vuln.id } })).status, "open");
+  } finally {
+    osvTransport.fetch = realFetch;
+  }
+
+  // ── Phase C: the agent's parser on a sample auth.log, shipped to the agent endpoint ──
+  const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
+  const agentPy = fileURLToPath(new URL("../../../web/public/agent/codegate-agent.py", import.meta.url));
+  const python = ["python3", "python"].find((bin) => spawnSync(bin, ["--version"]).status === 0);
+  if (!python) return; // the parsing itself is covered by agent_check.py where Python exists
+  const out = spawnSync(python, ["-I", fixtures + "auth_events.py", agentPy, fixtures + "auth.log", fixtures + "fail2ban.log", String(Date.UTC(2026, 10, 29) / 1000)], { encoding: "utf8" });
+  assert.equal(out.status, 0, out.stderr);
+  let events = (JSON.parse(out.stdout) as { events: { timestamp: string; user?: string; host?: string }[] }).events;
+  // Shift the sample so its brute force ends a minute ago, inside the detection window
+  // (the sample mixes local syslog times and one UTC line: anchor on the success itself).
+  const success = events.find((e) => (e as { type?: string }).type === "authentication_success" && e.user === "deploy")!;
+  const shift = Date.now() - 60_000 - Date.parse(success.timestamp);
+  events = events.map((e) => ({ ...e, timestamp: new Date(Date.parse(e.timestamp) + shift).toISOString(), host: "spoofed" }));
+
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/agent/events", headers: { authorization: "Bearer cg_srv_nope" }, payload: { events } })).statusCode, 401);
+  const ingest = await app.inject({ method: "POST", url: "/api/v1/agent/events", headers: agent, payload: { events } });
+  assert.equal(ingest.statusCode, 202, ingest.body);
+  assert.equal(ingest.json().accepted, events.length);
+
+  const stored = await prisma.securityEvent.findMany({ where: { organizationId: org.organizationId } });
+  assert.ok(stored.every((e) => e.hostRef === "web1"), "host comes from the token, not the payload");
+  assert.ok(stored.every((e) => !JSON.stringify(e).includes("Hunter2") && !JSON.stringify(e).includes("S3cret")));
+  assert.ok(stored.some((e) => e.source === "fail2ban" && e.eventType === "ip_banned"));
+
+  // Detection runs after the response: wait for the brute-force-then-success incident.
+  let brute: { ruleCode: string; eventCount: number }[] = [];
+  for (let i = 0; i < 50 && !brute.length; i++) {
+    const incidents = (await app.inject({ method: "GET", url: "/api/v1/incidents", headers: org.headers })).json().incidents as { ruleCode: string; eventCount: number }[];
+    brute = incidents.filter((x) => x.ruleCode === "AUTH-001");
+    if (!brute.length) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(brute.length, 1);
+  assert.equal(brute[0]!.eventCount, 11);
 });

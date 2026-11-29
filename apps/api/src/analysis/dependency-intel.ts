@@ -23,25 +23,28 @@ export function baseVersion(spec: string): string | null {
   return `${m[1]}.${m[2] ?? "0"}.${m[3] ?? "0"}`;
 }
 
-interface OsvVuln {
+export interface OsvVuln {
   id: string;
   summary?: string;
   aliases?: string[];
+  /** Ubuntu advisories carry their priority here ({ type: "Ubuntu", score: "high" }). */
+  severity?: { type?: string; score?: string }[];
   database_specific?: { severity?: string };
-  affected?: { ranges?: { events?: { fixed?: string }[] }[] }[];
+  affected?: { package?: { name?: string; ecosystem?: string }; ranges?: { events?: { fixed?: string }[] }[] }[];
 }
 
 /** CVE ids of an advisory (its own id or its aliases), for EPSS / KEV. */
-function cveIdsOf(v: OsvVuln): string[] {
+export function cveIdsOf(v: OsvVuln): string[] {
   return [v.id, ...(v.aliases ?? [])].filter((id) => /^CVE-\d{4}-\d{4,}$/.test(id));
 }
 
-function hasFix(v: OsvVuln): boolean {
+export function hasFix(v: OsvVuln): boolean {
   return (v.affected ?? []).some((a) => (a.ranges ?? []).some((r) => (r.events ?? []).some((e) => !!e.fixed)));
 }
 
-function osvSeverity(v: OsvVuln): DependencyRisk {
-  switch ((v.database_specific?.severity ?? "").toUpperCase()) {
+export function osvSeverity(v: OsvVuln): DependencyRisk {
+  const word = v.database_specific?.severity ?? v.severity?.find((s) => s.type === "Ubuntu")?.score ?? "";
+  switch (word.toUpperCase()) {
     case "CRITICAL":
       return "critical";
     case "HIGH":
@@ -49,6 +52,9 @@ function osvSeverity(v: OsvVuln): DependencyRisk {
     case "MODERATE":
     case "MEDIUM":
       return "medium";
+    case "LOW":
+    case "NEGLIGIBLE":
+      return "low";
     default:
       return "medium"; // unknown severity: still a known vulnerability
   }
@@ -62,6 +68,40 @@ async function getJson<T>(fetchImpl: typeof fetch, url: string, init?: RequestIn
   } catch {
     return { status: 0, body: null };
   }
+}
+
+export interface OsvQuery {
+  name: string;
+  ecosystem: string;
+  version?: string | null | undefined;
+}
+
+/**
+ * One OSV batch query: advisory ids per query, in order — or null when OSV
+ * could not be reached (the caller must then not conclude "no advisory").
+ */
+export async function osvQueryBatch(queries: OsvQuery[], fetchImpl: typeof fetch = fetch): Promise<string[][] | null> {
+  if (!queries.length) return [];
+  const res = await getJson<{ results?: { vulns?: { id: string }[] }[] }>(fetchImpl, "https://api.osv.dev/v1/querybatch", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      queries: queries.map((q) => ({ package: { name: q.name, ecosystem: q.ecosystem }, ...(q.version ? { version: q.version } : {}) })),
+    }),
+  });
+  if (!res.body?.results) return null;
+  return queries.map((_, i) => (res.body!.results![i]?.vulns ?? []).map((v) => v.id));
+}
+
+/** Advisory details by id (missing ones are left out). */
+export async function osvVulns(ids: string[], fetchImpl: typeof fetch = fetch): Promise<Map<string, OsvVuln>> {
+  const unique = [...new Set(ids)];
+  const details = await Promise.all(unique.map((id) => getJson<OsvVuln>(fetchImpl, `https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`)));
+  const out = new Map<string, OsvVuln>();
+  details.forEach((d, i) => {
+    if (d.body) out.set(unique[i]!, d.body);
+  });
+  return out;
 }
 
 interface NpmDoc {
@@ -174,19 +214,9 @@ export async function enrichDependencies(
   // One OSV batch call for all packages.
   // The installed version when a lockfile told us, else the range's floor.
   const versions = npm.map((d) => d.resolvedVersion ?? baseVersion(d.version));
-  const osv = await getJson<{ results: { vulns?: { id: string }[] }[] }>(
+  const osv = await osvQueryBatch(
+    npm.map((d, i) => ({ name: d.name, ecosystem: d.ecosystem, version: versions[i] })),
     fetchImpl,
-    "https://api.osv.dev/v1/querybatch",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        queries: npm.map((d, i) => ({
-          package: { name: d.name, ecosystem: d.ecosystem },
-          ...(versions[i] ? { version: versions[i] } : {}),
-        })),
-      }),
-    },
   );
 
   const enriched = await Promise.all(
@@ -197,14 +227,11 @@ export async function enrichDependencies(
       let risk = dep.riskLevel;
 
       // ── Known vulnerabilities ──
-      const ids = (osv.body?.results?.[i]?.vulns ?? []).map((v) => v.id);
+      const ids = osv?.[i] ?? [];
       if (ids.length) {
-        const details = await Promise.all(
-          ids.slice(0, 5).map((id) => getJson<OsvVuln>(fetchImpl, `https://api.osv.dev/v1/vulns/${id}`)),
-        );
+        const known = [...(await osvVulns(ids.slice(0, 5), fetchImpl)).values()];
         let worst: DependencyRisk = "medium";
-        for (const d of details) if (d.body) worst = raise(worst, osvSeverity(d.body));
-        const known = details.flatMap((d) => (d.body ? [d.body] : []));
+        for (const v of known) worst = raise(worst, osvSeverity(v));
         dep = {
           ...dep,
           advisories: ids,

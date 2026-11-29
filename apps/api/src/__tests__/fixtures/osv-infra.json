@@ -1,0 +1,31 @@
+{
+  "_comment": "OSV answers in the shape of api.osv.dev (querybatch keyed by ecosystem|package|version, then /v1/vulns/{id}); replayed by infra-packages.test.ts, no network.",
+  "querybatch": {
+    "Debian:12|openssh|1:9.2p1-2+deb12u2": ["DSA-5724-1"],
+    "Alpine:v3.19|openssl|3.1.4-r5": ["ALPINE-CVE-2024-5535"]
+  },
+  "vulns": {
+    "DSA-5724-1": {
+      "id": "DSA-5724-1",
+      "summary": "openssh - security update",
+      "aliases": ["CVE-2024-6387"],
+      "affected": [
+        {
+          "package": { "name": "openssh", "ecosystem": "Debian:12" },
+          "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "1:9.2p1-2+deb12u3" }] }]
+        }
+      ]
+    },
+    "ALPINE-CVE-2024-5535": {
+      "id": "ALPINE-CVE-2024-5535",
+      "aliases": ["CVE-2024-5535"],
+      "database_specific": { "severity": "HIGH" },
+      "affected": [
+        {
+          "package": { "name": "openssl", "ecosystem": "Alpine:v3.19" },
+          "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "3.1.6-r0" }] }]
+        }
+      ]
+    }
+  }
+}

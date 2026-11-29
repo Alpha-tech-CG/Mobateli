@@ -303,6 +303,14 @@ export const connectServerSchema = z.object({
 });
 export type ConnectServerInput = z.infer<typeof connectServerSchema>;
 
+const packageScopeSchema = z.object({
+  distro: z.object({ id: z.string().max(40), versionId: z.string().max(40).nullable().optional() }).nullable(),
+  manager: z.enum(["dpkg", "apk", "rpm"]),
+  items: z
+    .array(z.object({ name: z.string().max(100), source: z.string().max(100), version: z.string().max(100) }))
+    .max(200),
+});
+
 /**
  * Facts collected by the read-only CodeGate agent on a server. `null` means
  * "could not be determined" (tool missing, not run as root) — never "safe".
@@ -447,8 +455,26 @@ export const agentReportSchema = z.object({
     })
     .nullable()
     .optional(),
+  /**
+   * Installed versions of service packages (agent ≥ 2.1), read from the
+   * package database (dpkg status, apk installed, rpm) — never from banners.
+   */
+  packages: z
+    .object({
+      host: packageScopeSchema.nullable(),
+      containers: z
+        .array(packageScopeSchema.extend({ container: z.string().max(255), image: z.string().max(500) }))
+        .max(50),
+    })
+    .nullable()
+    .optional(),
 });
 export type AgentReport = z.infer<typeof agentReportSchema>;
+
+/** One authentication / Fail2ban event sent by the agent (--collect-logs, agent ≥ 2.1). */
+export const agentEventsSchema = z.object({
+  events: z.array(z.record(z.string(), z.unknown())).min(1).max(1000),
+});
 
 /** Accept a server finding as a known risk, or record the control mitigating it (P1-9). */
 export const serverRiskAcceptanceSchema = z.object({
