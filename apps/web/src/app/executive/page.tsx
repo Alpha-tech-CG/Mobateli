@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, KpiCard, SeverityBadge, PageHeader, Notice } from "@/components/ui";
+import { Donut } from "@/components/charts";
 import type { Severity } from "@/lib/types";
 import { formatDate } from "@/lib/hub-labels";
 
@@ -122,10 +123,26 @@ function ExecutiveView() {
         <KpiCard label="Corrections en cours" value={data.actionsInProgress} />
       </div>
 
-      <Card className="p-5">
-        <h2 className="mb-2 font-semibold">Évolution du score (90 jours)</h2>
-        <Trend points={data.trend} />
-      </Card>
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Card className="p-5 lg:col-span-2">
+          <h2 className="mb-2 font-semibold">Évolution du score (90 jours)</h2>
+          <Trend points={data.trend} />
+        </Card>
+        <Card className="p-5">
+          <h2 className="mb-4 font-semibold">Vulnérabilités ouvertes par gravité</h2>
+          <Donut
+            segments={[
+              { label: "Critiques", value: c.openBySeverity.critical, className: "text-destructive" },
+              { label: "Élevées", value: c.openBySeverity.high, className: "text-accent" },
+              { label: "Moyennes", value: c.openBySeverity.medium, className: "text-warning" },
+              { label: "Faibles", value: c.openBySeverity.low, className: "text-secondary" },
+            ]}
+            centerValue={c.open}
+            centerLabel="ouvertes"
+            empty="Aucune vulnérabilité ouverte."
+          />
+        </Card>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="p-5">
