@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { useConfirm } from "@/components/confirm";
 import { Card, KpiCard, PageHeader, Notice, Th } from "@/components/ui";
+import { Donut, StackedBars } from "@/components/charts";
 import type { Member, Organization, Policy, RuleQualityReport } from "@/lib/types";
 
 export default function OverviewPage() {
@@ -87,6 +88,40 @@ function Overview() {
               hint="sur les alertes qualifiées"
             />
           </div>
+
+          <div className="mb-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <Card className="p-5">
+              <h3 className="mb-4 text-sm font-medium">Alertes qualifiées</h3>
+              <Donut
+                segments={[
+                  { label: "Confirmées", value: quality?.falsePositives != null && quality ? quality.reviewed - quality.falsePositives : 0, className: "text-secondary" },
+                  { label: "Fausses alertes", value: quality?.falsePositives ?? 0, className: "text-warning" },
+                ]}
+                centerValue={quality?.falsePositiveRate == null ? "—" : `${Math.round(quality.falsePositiveRate * 100)}%`}
+                centerLabel="fausses alertes"
+                empty="Aucune alerte qualifiée sur la période."
+              />
+            </Card>
+            <Card className="p-5">
+              <h3 className="mb-4 text-sm font-medium">Volume par règle (10 premières)</h3>
+              <StackedBars
+                rows={[...(quality?.rules ?? [])]
+                  .sort((a, b) => b.alerts - a.alerts)
+                  .slice(0, 10)
+                  .map((r) => ({
+                    label: r.ruleId,
+                    hint: `${r.alerts} alertes`,
+                    segments: [
+                      { label: "Confirmées", value: r.confirmed, className: "text-secondary" },
+                      { label: "Fausses", value: r.falsePositives, className: "text-warning" },
+                      { label: "Non qualifiées", value: Math.max(0, r.alerts - r.confirmed - r.falsePositives), className: "text-muted-foreground" },
+                    ],
+                  }))}
+                empty="Aucune alerte sur la période."
+              />
+            </Card>
+          </div>
+
           <Card>
             <table className="w-full text-sm">
               <thead>
