@@ -5,9 +5,9 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Shell } from "@/components/shell";
 import { Card, KpiCard, SeverityBadge, PageHeader, Notice } from "@/components/ui";
-import { Donut } from "@/components/charts";
 import type { Severity } from "@/lib/types";
 import { formatDate } from "@/lib/hub-labels";
+import { ChartCard, Donut, HBars, LineChart, StackedColumns, shortDay, type Series } from "@/components/charts";
 
 interface Executive {
   current: {
@@ -20,7 +20,7 @@ interface Executive {
     incidentsOpen: number;
     compliance: { id: string; name: string; score: number | null }[];
   };
-  trend: { day: string; score: number; overdue: number; incidentsOpen: number }[];
+  trend: { day: string; score: number; overdue: number; incidentsOpen: number; openBySeverity?: Partial<Record<Severity, number>> }[];
   topRisks: { id: string; title: string; severity: Severity; priorityScore: number; dueAt: string | null; asset: { name: string } }[];
   incidents: { id: string; title: string; severity: Severity; status: string; lastEventAt: string }[];
   actionsInProgress: number;
@@ -34,31 +34,22 @@ export default function ExecutivePage() {
   );
 }
 
-function Trend({ points }: { points: { day: string; score: number }[] }) {
-  if (points.length < 2) {
-    return <p className="text-sm text-muted-foreground">La courbe apparaît après deux jours de mesure (un relevé par jour).</p>;
-  }
-  const w = 640;
-  const h = 140;
-  const pad = 24;
-  const x = (i: number) => pad + (i * (w - 2 * pad)) / (points.length - 1);
-  const y = (v: number) => h - pad - (v * (h - 2 * pad)) / 100;
-  const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.score).toFixed(1)}`).join(" ");
-  const last = points[points.length - 1]!;
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-40 w-full" role="img" aria-label={`Score de sécurité sur ${points.length} jours, dernier relevé ${last.score} sur 100`}>
-      {[0, 50, 100].map((v) => (
-        <g key={v}>
-          <line x1={pad} x2={w - pad} y1={y(v)} y2={y(v)} className="stroke-border" strokeDasharray="3 3" />
-          <text x={4} y={y(v) + 4} className="fill-muted-foreground text-[10px]">{v}</text>
-        </g>
-      ))}
-      <path d={path} fill="none" className="stroke-primary" strokeWidth={2} />
-      <circle cx={x(points.length - 1)} cy={y(last.score)} r={3} className="fill-primary" />
-      <text x={pad} y={h - 4} className="fill-muted-foreground text-[10px]">{formatDate(points[0]!.day)}</text>
-      <text x={w - pad} y={h - 4} textAnchor="end" className="fill-muted-foreground text-[10px]">{formatDate(last.day)}</text>
-    </svg>
-  );
+const SCORE: Series[] = [{ key: "score", label: "Score de sécurité", color: "var(--chart-1)" }];
+const PRESSURE: Series[] = [
+  { key: "overdue", label: "Hors délai", color: "var(--chart-1)" },
+  { key: "incidents", label: "Incidents en cours", color: "var(--chart-2)" },
+];
+/** Severity reads as a level of danger: status colors, each named in the legend. */
+const SEVERITY: Series[] = [
+  { key: "critical", label: "Critiques", color: "var(--status-critical)" },
+  { key: "high", label: "Hautes", color: "var(--status-serious)" },
+  { key: "medium", label: "Moyennes", color: "var(--status-warning)" },
+  { key: "low", label: "Basses", color: "var(--status-neutral)" },
+];
+
+/** Snapshots are daily: a chart needs at least two of them. */
+function NotEnough() {
+  return <p className="text-sm text-muted-foreground">La courbe apparaît après deux jours de mesure (un relevé par jour).</p>;
 }
 
 function ExecutiveView() {
@@ -95,6 +86,12 @@ function ExecutiveView() {
   if (!data) return null;
   const c = data.current;
   const first = data.trend[0]?.score;
+  const scorePoints = data.trend.map((t) => ({ x: t.day.slice(0, 10), values: { score: t.score } }));
+  const pressurePoints = data.trend.map((t) => ({ x: t.day.slice(0, 10), values: { overdue: t.overdue, incidents: t.incidentsOpen } }));
+  const severityPoints = data.trend.map((t) => ({
+    x: t.day.slice(0, 10),
+    values: { critical: t.openBySeverity?.critical ?? 0, high: t.openBySeverity?.high ?? 0, medium: t.openBySeverity?.medium ?? 0, low: t.openBySeverity?.low ?? 0 },
+  }));
 
   return (
     <div className="space-y-6">
@@ -123,39 +120,78 @@ function ExecutiveView() {
         <KpiCard label="Corrections en cours" value={data.actionsInProgress} />
       </div>
 
+      <div className="grid gap-6 lg:grid-cols-2">
+        <ChartCard
+          title="Évolution du score de sécurité"
+          subtitle="90 jours, un relevé par jour (100 = aucun point ouvert)"
+          table={{ columns: ["Jour", "Score"], rows: scorePoints.map((p) => [shortDay(p.x), p.values.score]) }}
+        >
+          {scorePoints.length < 2 ? <NotEnough /> : (
+            <LineChart data={scorePoints} series={SCORE} yMax={100} label={`Score de sécurité sur ${scorePoints.length} jours, dernier relevé ${c.score} sur 100`} />
+          )}
+        </ChartCard>
+        <ChartCard
+          title="Retards et incidents"
+          subtitle="Vulnérabilités hors délai et incidents en cours, chaque jour"
+          series={PRESSURE}
+          legendShape="line"
+          table={{ columns: ["Jour", "Hors délai", "Incidents en cours"], rows: pressurePoints.map((p) => [shortDay(p.x), p.values.overdue, p.values.incidents]) }}
+        >
+          {pressurePoints.length < 2 ? <NotEnough /> : (
+            <LineChart data={pressurePoints} series={PRESSURE} label="Vulnérabilités hors délai et incidents en cours sur 90 jours" />
+          )}
+        </ChartCard>
+      </div>
+
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="p-5 lg:col-span-2">
-          <h2 className="mb-2 font-semibold">Évolution du score (90 jours)</h2>
-          <Trend points={data.trend} />
-        </Card>
-        <Card className="p-5">
-          <h2 className="mb-4 font-semibold">Vulnérabilités ouvertes par gravité</h2>
+        <ChartCard
+          className="lg:col-span-2"
+          title="Vulnérabilités ouvertes par sévérité"
+          subtitle="Nombre de vulnérabilités ouvertes chaque jour"
+          series={SEVERITY}
+          table={{ columns: ["Jour", ...SEVERITY.map((s) => s.label)], rows: severityPoints.map((p) => [shortDay(p.x), ...SEVERITY.map((s) => (p.values as Record<string, number>)[s.key] ?? 0)]) }}
+        >
+          {severityPoints.length < 2 ? <NotEnough /> : (
+            <StackedColumns data={severityPoints} series={SEVERITY} label="Vulnérabilités ouvertes par sévérité sur 90 jours" />
+          )}
+        </ChartCard>
+        <ChartCard
+          title="Répartition aujourd'hui"
+          subtitle="Vulnérabilités ouvertes par sévérité"
+          table={{ columns: ["Sévérité", "Ouvertes"], rows: SEVERITY.map((s) => [s.label, c.openBySeverity[s.key as Severity] ?? 0]) }}
+        >
           <Donut
             segments={[
-              { label: "Critiques", value: c.openBySeverity.critical, className: "text-destructive" },
-              { label: "Élevées", value: c.openBySeverity.high, className: "text-accent" },
-              { label: "Moyennes", value: c.openBySeverity.medium, className: "text-warning" },
-              { label: "Faibles", value: c.openBySeverity.low, className: "text-secondary" },
+              { label: "Critiques", value: c.openBySeverity.critical, className: "text-[color:var(--status-critical)]" },
+              { label: "Hautes", value: c.openBySeverity.high, className: "text-[color:var(--status-serious)]" },
+              { label: "Moyennes", value: c.openBySeverity.medium, className: "text-[color:var(--status-warning)]" },
+              { label: "Basses", value: c.openBySeverity.low, className: "text-[color:var(--status-neutral)]" },
             ]}
             centerValue={c.open}
             centerLabel="ouvertes"
             empty="Aucune vulnérabilité ouverte."
           />
-        </Card>
+        </ChartCard>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="p-5">
-          <h2 className="mb-3 font-semibold">Conformité</h2>
-          <ul className="space-y-2 text-sm">
-            {c.compliance.map((f) => (
-              <li key={f.id} className="flex items-center justify-between gap-3">
-                <Link href="/compliance" className="hover:underline">{f.name}</Link>
-                <span className="font-mono">{f.score == null ? "non évaluée" : `${f.score} %`}</span>
-              </li>
-            ))}
-          </ul>
-        </Card>
+        <ChartCard
+          title="Conformité"
+          subtitle="Part des exigences satisfaites par référentiel"
+          table={{ columns: ["Référentiel", "Score (%)"], rows: c.compliance.map((f) => [f.name, f.score == null ? "non évaluée" : f.score]) }}
+        >
+          <HBars
+            items={c.compliance.filter((f) => f.score != null).map((f) => ({ label: f.name, value: f.score ?? 0, href: "/compliance" }))}
+            max={100}
+            formatValue={(n) => `${n} %`}
+            emptyText="Aucun référentiel évalué."
+          />
+          {c.compliance.some((f) => f.score == null) ? (
+            <p className="mt-3 text-xs text-muted-foreground">
+              Non évalués : {c.compliance.filter((f) => f.score == null).map((f) => f.name).join(", ")}
+            </p>
+          ) : null}
+        </ChartCard>
         <Card className="p-5">
           <h2 className="mb-3 font-semibold">Principaux risques</h2>
           <ul className="space-y-2 text-sm">

@@ -2963,3 +2963,41 @@ test("scanner worker: skipped without a Docker worker, ZAP active under approval
   const other = await newOrg("it-scanner-other");
   assert.equal((await app.inject({ method: "GET", url: `/api/v1/scanner-runs/${done.id}`, headers: other.headers })).statusCode, 404);
 });
+
+test("dashboard activity: vulnerabilities found and fixed, pull requests by decision, per UTC day", async () => {
+  const org = await newOrg("it-activity");
+  const repo = await prisma.repository.create({ data: { organizationId: org.organizationId, provider: "github", externalId: "it-activity-1", name: "it-activity/app" } });
+  const asset = await prisma.asset.create({ data: { organizationId: org.organizationId, type: "repository", name: repo.name, externalKey: `repository:${repo.id}`, repositoryId: repo.id } });
+  const today = new Date();
+  const yesterday = new Date(today.getTime() - 86_400_000);
+  const vuln = (fingerprint: string, extra: Record<string, unknown>) =>
+    prisma.vulnerability.create({
+      data: { organizationId: org.organizationId, assetId: asset.id, fingerprint, source: "repo_scan", scopeKey: repo.id, category: "sast", ruleId: "R", title: "t", severity: "high", priorityScore: 50, priorityDetail: [], sourceRef: {}, ...extra },
+    });
+  await vuln("it-act-1", { firstSeenAt: today });
+  await vuln("it-act-2", { firstSeenAt: yesterday });
+  await vuln("it-act-3", { firstSeenAt: yesterday, status: "fixed", resolvedAt: today });
+  const pr = (n: number, status: string) =>
+    prisma.pullRequest.create({ data: { repositoryId: repo.id, externalId: `it-act-pr-${n}`, number: n, title: "t", author: "a", headSha: `sha${n}`, status: status as never } });
+  await pr(1, "passed");
+  await pr(2, "blocked");
+  await pr(3, "analyzing");
+
+  const res = await app.inject({ method: "GET", url: "/api/v1/dashboard/activity?days=7", headers: org.headers });
+  assert.equal(res.statusCode, 200, res.body);
+  const body = res.json() as { days: number; series: { day: string; vulnerabilitiesFound: number; vulnerabilitiesFixed: number; pullRequests: Record<string, number> }[] };
+  assert.equal(body.days, 7);
+  assert.equal(body.series.length, 7);
+  const last = body.series.at(-1)!;
+  const before = body.series.at(-2)!;
+  assert.equal(last.day, today.toISOString().slice(0, 10));
+  assert.equal(last.vulnerabilitiesFound, 1);
+  assert.equal(before.vulnerabilitiesFound, 2);
+  assert.equal(last.vulnerabilitiesFixed, 1);
+  assert.deepEqual(last.pullRequests, { passed: 1, warning: 0, blocked: 1, escalated: 0, pending: 1 });
+  // Any other value of days falls back to 30; another organization sees none of it.
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/dashboard/activity?days=999", headers: org.headers })).json().days, 30);
+  const other = await newOrg("it-activity-other");
+  const theirs = (await app.inject({ method: "GET", url: "/api/v1/dashboard/activity?days=7", headers: other.headers })).json() as typeof body;
+  assert.equal(theirs.series.reduce((s, d) => s + d.vulnerabilitiesFound + (d.pullRequests.passed ?? 0), 0), 0);
+});

@@ -122,6 +122,9 @@ function Hub() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("overdue") === "true") setFilters((f) => ({ ...f, overdue: true }));
+    // From the overview's severity bars.
+    const severity = params.get("severity");
+    if (severity && (SEVERITIES as string[]).includes(severity)) setFilters((f) => ({ ...f, severity }));
     const id = params.get("id");
     if (id) {
       api<{ vulnerability: Vulnerability }>(`/api/v1/vulnerabilities/${id}`)

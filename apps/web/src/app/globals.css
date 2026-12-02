@@ -25,6 +25,18 @@
   --success: #3f7a52;
   --warning: #b06a16;
   --ring: #bb3e2c;
+  /* Charts (dataviz palette, validated on #ffffff): categorical slots in fixed order, status, chrome. */
+  --chart-1: #2a78d6;
+  --chart-2: #eb6834;
+  --chart-3: #1baf7a;
+  --chart-4: #eda100;
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+  --status-neutral: #a3a9ad;
+  --chart-grid: #eceeef;
+  --chart-axis: #c9ced1;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -46,6 +58,13 @@
     --success: #8ac898;
     --warning: #e0a44a;
     --ring: #cf4a34;
+    --chart-1: #3987e5;
+    --chart-2: #d95926;
+    --chart-3: #199e70;
+    --chart-4: #c98500;
+    --status-neutral: #5b6468;
+    --chart-grid: #1f2326;
+    --chart-axis: #34393d;
   }
 }
 
@@ -67,6 +86,13 @@
   --success: #8ac898;
   --warning: #e0a44a;
   --ring: #cf4a34;
+  --chart-1: #3987e5;
+  --chart-2: #d95926;
+  --chart-3: #199e70;
+  --chart-4: #c98500;
+  --status-neutral: #5b6468;
+  --chart-grid: #1f2326;
+  --chart-axis: #34393d;
 }
 
 @theme inline {

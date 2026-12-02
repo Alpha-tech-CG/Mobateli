@@ -15,7 +15,48 @@ import { csv, xlsx } from "../lib/xlsx.js";
 const EXEC = ["owner", "admin", "security_manager", "auditor"] as const;
 const DAY = 86_400_000;
 
+/** One UTC day, as YYYY-MM-DD (the buckets of the activity charts). */
+const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+
 export async function executiveRoutes(app: FastifyInstance, config: AppConfig) {
+  /**
+   * Daily activity for the overview charts, open to every role and limited
+   * to the member's teams like the hub: vulnerabilities found and fixed per
+   * day, pull requests analysed per day by decision.
+   */
+  app.get("/api/v1/dashboard/activity", { preHandler: [app.authenticate] }, async (req) => {
+    const orgId = req.principal.organizationId;
+    const { days: raw } = req.query as { days?: string };
+    const days = raw === "7" || raw === "90" ? Number(raw) : 30;
+    const today = new Date(`${dayKey(new Date())}T00:00:00.000Z`);
+    const since = new Date(today.getTime() - (days - 1) * DAY);
+    const teams = await teamScope(req.principal);
+    const vScope = vulnScopeWhere(teams);
+    const prScope = teams ? { repository: { asset: { team: { in: teams } } } } : {};
+    const [found, fixed, prs] = await Promise.all([
+      prisma.vulnerability.findMany({ where: { organizationId: orgId, firstSeenAt: { gte: since }, AND: [vScope] }, select: { firstSeenAt: true } }),
+      prisma.vulnerability.findMany({ where: { organizationId: orgId, status: "fixed", resolvedAt: { gte: since }, AND: [vScope] }, select: { resolvedAt: true } }),
+      prisma.pullRequest.findMany({ where: { repository: { organizationId: orgId }, createdAt: { gte: since }, ...prScope }, select: { createdAt: true, status: true } }),
+    ]);
+    const series = Array.from({ length: days }, (_, i) => ({
+      day: dayKey(new Date(since.getTime() + i * DAY)),
+      vulnerabilitiesFound: 0,
+      vulnerabilitiesFixed: 0,
+      pullRequests: { passed: 0, warning: 0, blocked: 0, escalated: 0, pending: 0 },
+    }));
+    const at = new Map(series.map((d) => [d.day, d]));
+    for (const v of found) { const d = at.get(dayKey(v.firstSeenAt)); if (d) d.vulnerabilitiesFound++; }
+    for (const v of fixed) { const d = v.resolvedAt && at.get(dayKey(v.resolvedAt)); if (d) d.vulnerabilitiesFixed++; }
+    for (const pr of prs) {
+      const d = at.get(dayKey(pr.createdAt));
+      if (!d) continue;
+      // In progress counts as pending: the chart shows decisions, not states.
+      const k = pr.status === "analyzing" ? "pending" : pr.status;
+      d.pullRequests[k]++;
+    }
+    return { days, series };
+  });
+
   app.get("/api/v1/dashboard/executive", { preHandler: [app.authenticate, app.requireRole(...EXEC)] }, async (req) => {
     const orgId = req.principal.organizationId;
     const now = new Date();
